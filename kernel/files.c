@@ -1,0 +1,83 @@
+#include "tasks.h"
+#include "vfs.h"
+#include "trap.h"
+#include "console.h"
+
+static int equal(const char *a, const char *b)
+{
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+static char *token(char **rest)
+{
+    char *start = *rest;
+    while (**rest && **rest != ' ') ++*rest;
+    if (**rest) *(*rest)++ = 0;
+    while (**rest == ' ') ++*rest;
+    return start;
+}
+
+static void emit(const char *name, int type)
+{
+    print(name);
+    print(type == DIR_NODE ? "/\n" : "\n");
+}
+
+static int command(char *line)
+{
+    char *cmd = token(&line);
+    char *path = token(&line);
+    int append = equal(cmd,"append");
+    if (append || equal(cmd,"write")) {
+        unsigned len = 0;
+        while (line[len]) ++len;
+        if (!len) return BAD_PATH;
+        line[len++] = '\n';
+        return vfs_store(path,line,len,append);
+    }
+    if (equal(cmd,"cp")) {
+        char *dst = token(&line);
+        if (!*path || !*dst || *line) return BAD_PATH;
+        return copy_task(path,dst);
+    }
+    if (*line) return BAD_PATH;
+    if (equal(cmd,"rm")) return vfs_remove(path,0);
+    if (equal(cmd,"rmdir")) return vfs_remove(path,1);
+    if (equal(cmd,"ls")) return vfs_list(*path ? path : ".",emit);
+    if (equal(cmd,"pwd")) return *path ? BAD_PATH : vfs_pwd();
+    if (equal(cmd,"cd")) return vfs_cd(*path ? path : "/");
+    if (equal(cmd,"mkdir")) return vfs_mkdir(path);
+    int cat = equal(cmd,"cat");
+    if (!cat && !equal(cmd,"touch")) return -11;
+    struct files files;
+    for (unsigned i = 0; i < 8; ++i) files.slot[i].node = 0;
+    int fd = vfs_open(&files,path,cat ? 0 : OPEN_CREATE);
+    if (fd < 0) return fd;
+    int rc = 0;
+    if (cat) {
+        char buf[SECTOR];
+        int newline = 1;
+        while ((rc = vfs_read(&files,fd,buf,sizeof buf)) > 0) {
+            for (int i = 0; i < rc; ++i) console_putc(buf[i]);
+            newline = buf[rc-1] == '\n';
+        }
+        if (!newline) print("\n");
+    }
+    vfs_close(&files,fd);
+    return rc;
+}
+
+int vfs_command(char *line)
+{
+    static const char *const errors[] = {
+        "", "No filesystem mounted", "Not found", "Invalid path or arguments",
+        "Not a directory", "Is a directory", "Already exists", "No space",
+        "Disk I/O error", "Bad descriptor", "Directory busy or not empty"
+    };
+    int rc = command(line);
+    if (rc == -11) return 0;
+    if (rc < BUSY) rc = IO_ERROR;
+    if (rc < 0) { print(errors[-rc]); print("\n"); }
+    return 1;
+}

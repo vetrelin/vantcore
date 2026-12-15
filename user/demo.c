@@ -1,3 +1,4 @@
+#include "syscall.h"
 // Position-independent, single-page U-mode program. No kernel references.
 typedef unsigned long word;
 
@@ -18,11 +19,35 @@ void demo(unsigned char name, volatile word *quanta, word fault)
     char message[2] = {name, ' '};
     if (fault) (void)*(volatile word *)fault;
     for (word i = 0; i < 3; ++i) {
-        if (syscall(64, 1, (word)message, 2) != 2)
-            syscall(93, 1, 0, 0);
+        if (syscall(SYS_WRITE, 1, (word)message, 2) != 2)
+            syscall(SYS_EXIT, 1, 0, 0);
         // No yield. Only timer preemption advances the per-task counter.
         while (*quanta <= i) {}
     }
-    syscall(93, 0, 0, 0);
+    syscall(SYS_EXIT, 0, 0, 0);
+    for (;;) {}
+}
+
+// Both paths are supplied on this task's own stack.
+__attribute__((section(".user.copy"), noreturn))
+void copy_program(word src, word dst)
+{
+    char buf[1024];
+    long in = syscall(SYS_OPEN,src,0,0), rc = in;
+    if (in >= 0) {
+        long out = syscall(SYS_OPEN,dst,OPEN_WRITE | OPEN_CREATE | OPEN_EXCL,0);
+        rc = out;
+        if (out >= 0) {
+            for (;;) {
+                rc = syscall(SYS_READ,in,(word)buf,sizeof buf);
+                if (rc <= 0) break;
+                rc = syscall(SYS_WRITE,out,(word)buf,rc);
+                if (rc < 0) break;
+            }
+            syscall(SYS_CLOSE,out,0,0);
+        }
+        syscall(SYS_CLOSE,in,0,0);
+    }
+    syscall(SYS_EXIT,rc,0,0);
     for (;;) {}
 }

@@ -1,3 +1,4 @@
+#include "vfs.h"
 #include "tasks.h"
 #include "memory.h"
 #include "board.h"
@@ -53,5 +54,9 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     print("Isolation: ");
     if (!tasks_run(1)) { print("Isolation failed\n"); return; }
     print("U-mode: OK\n");
+    const struct block *disk = board_disk();
+    if (!disk) print("Disk: unavailable\n");
+    else if (!vfs_mount(vantfs_mount(disk))) print("Disk: invalid VantFS\n");
+    else print("VantFS mounted at /\n");
     shell(hart);
 }

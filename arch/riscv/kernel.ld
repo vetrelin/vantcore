@@ -9,6 +9,7 @@ SECTIONS {
     .user : {
         __user_start = .;
         KEEP(*(.user))
+        KEEP(*(.user.copy))
     }
     ASSERT(SIZEOF(.user) <= 4096, "demo must fit one page")
     . = ALIGN(4096);

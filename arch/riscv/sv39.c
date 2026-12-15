@@ -50,6 +50,12 @@ int sv39_init(void)
         p += large ? LARGE : PAGE_SIZE;
     }
     if (!map(root,UART_BASE,UART_BASE,0,RW)) return 0;
+#ifdef VIRTIO_BASE
+    for (word i = 0; i < VIRTIO_SLOTS; ++i) {
+        word addr = VIRTIO_BASE + i * PAGE_SIZE;
+        if (!map(root,addr,addr,0,RW)) return 0;
+    }
+#endif
 
     // Only the demo code and current stack are accessible from U-mode.
     if (!map(root,USER_CODE,(word)__user_start,0,READ | EXEC | USER)) return 0;
@@ -60,7 +66,7 @@ int sv39_init(void)
     // Check actual translation via a temporary alias outside the RAM range.
     volatile word *page = page_alloc();
     if (!page) return 0;
-    word alias = UART_BASE + PAGE_SIZE;
+    word alias = UART_BASE + 16 * PAGE_SIZE;
     word *slot = map(root,alias,(word)page,0,RW);
     if (!slot) return 0;
 
