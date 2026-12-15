@@ -1,3 +1,4 @@
+#include "board.h"
 #include "console.h"
 #include "trap.h"
 
@@ -15,7 +16,7 @@ void print(const char *s)
 void kmain(unsigned long hart, const unsigned char *dtb)
 {
     traps_init();
-    print("Vantcore 0.2 | RV64\n");
+    print("Vantcore 0.3-dev | RV64 | " BOARD_NAME "\n");
     if (boot_count++ || hart != 0) {
         print("Unexpected boot state\n");
         return;

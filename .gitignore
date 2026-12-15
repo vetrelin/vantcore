@@ -1,2 +1,4 @@
-/vantcore.elf
+/vantcore*.elf
+/vantcore*.Image
+/vantcore.bundle
 /boot.log

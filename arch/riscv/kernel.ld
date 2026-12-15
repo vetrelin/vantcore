@@ -1,0 +1,21 @@
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+SECTIONS {
+    . = RAM_BASE + 0x200000;
+    __image_start = .;
+    .text : { KEEP(*(.text.boot)) *(.text*) }
+    .rodata : { *(.rodata* .srodata*) }
+    . = ALIGN(4096);
+    .data : { *(.data* .sdata*) }
+    .bss (NOLOAD) : ALIGN(16) {
+        __bss_start = .;
+        *(.bss* .sbss* COMMON)
+        . = ALIGN(16);
+        __bss_end = .;
+    }
+    .stack (NOLOAD) : ALIGN(16) {
+        . += 16K;
+        __stack_top = .;
+    }
+    __image_size = __stack_top - __image_start;
+}

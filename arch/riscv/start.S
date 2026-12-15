@@ -1,6 +1,20 @@
 .section .text.boot,"ax"
 .globl _start
 _start:
+    # RISC-V Image v0.2 for U-Boot booti. Execution skips the header.
+    .option push
+    .option norvc
+    j boot
+    .word 0
+    .option pop
+    .quad 0x200000
+    .quad __image_size
+    .quad 0
+    .word 2, 0
+    .quad 0
+    .ascii "RISCV\0\0\0"
+    .word 0x05435352, 0
+boot:
     # Preserve OpenSBI arguments a0 (hart ID) and a1 (device tree).
     la sp, __stack_top
     la t0, __bss_start

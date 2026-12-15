@@ -1,11 +1,21 @@
 CROSS ?= riscv64-unknown-elf-
 FLAGS = -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -mno-relax \
         -ffreestanding -nostdlib -fno-stack-protector -Wall -Wextra -Werror -Og -g
-SOURCES = arch/riscv/start.S arch/riscv/trap.S arch/riscv/trap.c kernel/main.c boards/virt/console.c
+COMMON = arch/riscv/start.S arch/riscv/trap.S arch/riscv/trap.c kernel/main.c
+DEPS = include/console.h include/trap.h arch/riscv/kernel.ld Makefile
+.PHONY: all run mqpro
+all: vantcore.elf
+mqpro: vantcore-mqpro.Image
 
-vantcore.elf: $(SOURCES) include/console.h include/trap.h boards/virt/board.h boards/virt/link.ld Makefile
-	$(CROSS)gcc $(FLAGS) -Iinclude -Iboards/virt -T boards/virt/link.ld $(SOURCES) -o $@
+define board
+$(1).elf: $(COMMON) $(DEPS) boards/$(2)/console.c boards/$(2)/board.h boards/$(2)/link.ld
+	$(CROSS)gcc $(FLAGS) -Iinclude -Iboards/$(2) -T boards/$(2)/link.ld $(COMMON) boards/$(2)/console.c -o $$@
+endef
+$(eval $(call board,vantcore,virt))
+$(eval $(call board,vantcore-mqpro,mqpro))
 
-.PHONY: run
+%.Image: %.elf
+	$(CROSS)objcopy -O binary --set-section-flags .stack=alloc,load,contents,data $< $@
+
 run: vantcore.elf
 	qemu-system-riscv64 -M virt -m 128M -smp 1 -bios default -nographic -kernel $<

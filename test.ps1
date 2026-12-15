@@ -1,23 +1,42 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-mingw32-make
+mingw32-make vantcore.Image mqpro
 if ($LASTEXITCODE) { throw 'Build failed' }
-Set-Content boot.log '' -Encoding ascii
-$q = Start-Process qemu-system-riscv64 -WindowStyle Hidden -PassThru -ArgumentList '-M virt -m 128M -smp 1 -bios default -display none -monitor none -serial file:boot.log -kernel vantcore.elf'
-try {
-    for ($i = 0; $i -lt 100; $i++) {
-        Start-Sleep -Milliseconds 100
-        if (Select-String -Path boot.log -SimpleMatch 'Vantcore: idle' -Quiet) {
-            $log = Get-Content boot.log -Raw
-            if ($log -notmatch 'Vantcore 0\.2 \| RV64\s+hart 0 \| BSS OK \| DTB magic OK\s+Breakpoint at 0x[0-9a-f]+\s+Breakpoint resumed\s+Timer: 100 ticks\s+Vantcore: idle') {
-                throw 'Unexpected boot sequence'
-            }
-            Get-Content boot.log -Tail 6
-            return
-        }
-        if ($q.HasExited) { break }
+foreach ($name in 'vantcore','vantcore-mqpro') {
+    $data = [IO.File]::ReadAllBytes("$PWD/$name.Image")
+    $entry = if ($name -eq 'vantcore') {'80200000'} else {'40200000'}
+    $symbols = riscv64-unknown-elf-nm "$name.elf"
+    if (!($symbols -match "^0*$entry T _start$") -or
+        [BitConverter]::ToUInt32($data,0) -ne 0x0400006f -or
+        [BitConverter]::ToUInt64($data,8) -ne 0x200000 -or
+        [BitConverter]::ToUInt64($data,16) -ne $data.Length -or
+        [BitConverter]::ToUInt32($data,32) -ne 2 -or
+        [BitConverter]::ToUInt32($data,56) -ne 0x05435352) {
+        throw "Invalid entry or header in $name"
     }
-    throw 'Boot failed. See boot.log'
-} finally {
-    if (!$q.HasExited) { $q.Kill(); $q.WaitForExit() }
+    Write-Output "$name header OK"
 }
+
+function Test-VantcoreBoot($image, $ram) {
+    Set-Content boot.log '' -Encoding ascii
+    $q = Start-Process qemu-system-riscv64 -WindowStyle Hidden -PassThru -ArgumentList "-M virt -m $ram -smp 1 -bios default -display none -monitor none -serial file:boot.log -kernel $image"
+    try {
+        for ($i = 0; $i -lt 100; $i++) {
+            Start-Sleep -Milliseconds 100
+            if (Select-String -Path boot.log -SimpleMatch 'Vantcore: idle' -Quiet) {
+                $log = Get-Content boot.log -Raw
+                if ($log -notmatch 'Vantcore 0\.3-dev \| RV64 \| QEMU virt\s+hart 0 \| BSS OK \| DTB magic OK\s+Breakpoint at 0x[0-9a-f]+\s+Breakpoint resumed\s+Timer: 100 ticks\s+Vantcore: idle') {
+                    throw 'Unexpected boot sequence'
+                }
+                Get-Content boot.log -Tail 6
+                return
+            }
+            if ($q.HasExited) { break }
+        }
+        throw 'Boot failed. See boot.log'
+    } finally {
+        if (!$q.HasExited) { $q.Kill(); $q.WaitForExit() }
+    }
+}
+Test-VantcoreBoot vantcore.elf 8M
+Test-VantcoreBoot vantcore.Image 128M
