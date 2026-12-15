@@ -1,3 +1,4 @@
+#include "memory.h"
 #include "board.h"
 #include "console.h"
 #include "trap.h"
@@ -34,5 +35,10 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     while (timer_ticks() < 100)
         __asm__ volatile ("wfi");
     print("Timer: 100 ticks\n");
-    shell(dtb, hart);
+    if (!memory_init(dtb)) {
+        print("Memory initialization failed\n");
+        return;
+    }
+    print("Physical pages: OK\n");
+    shell(hart);
 }

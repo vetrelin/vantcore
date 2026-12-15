@@ -8,7 +8,7 @@ static int equal(const char *a, const char *b)
     return *a == *b;
 }
 
-void shell(const unsigned char *dtb, unsigned long hart)
+void shell(unsigned long hart)
 {
     char line[64];
     unsigned n = 0;
@@ -27,9 +27,8 @@ void shell(const unsigned char *dtb, unsigned long hart)
             print("\n");
             while (n && line[n-1] == ' ') --n;
             line[n] = 0;
-            if (equal(line, "fetch")) fetch(dtb, hart, 0);
-            else if (equal(line, "fetch full")) fetch(dtb, hart, 1);
-            else if (equal(line, "help")) print("fetch  System information\nfetch full  Full logo (UTF-8)\nclear  Clear screen\nhelp   List commands\n");
+            if (equal(line, "fetch")) fetch(hart);
+            else if (equal(line, "help")) print("fetch  System information\nclear  Clear screen\nhelp   List commands\n");
             else if (equal(line, "clear")) print("\033[2J\033[H");
             else if (n) print("Unknown command. Type help.\n");
             n = 0;

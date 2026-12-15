@@ -25,7 +25,7 @@ function Test-VantcoreBoot($image, $ram) {
             Start-Sleep -Milliseconds 100
             if (Select-String -Path boot.log -SimpleMatch 'vantcore>' -Quiet) {
                 $log = Get-Content boot.log -Raw
-                if ($log -notmatch 'Vantcore 0\.3-dev \| RV64 \| QEMU virt\s+hart 0 \| BSS OK \| DTB magic OK\s+Breakpoint at 0x[0-9a-f]+\s+Breakpoint resumed\s+Timer: 100 ticks\s+vantcore>') {
+                if ($log -notmatch 'Vantcore 0\.4-dev \| RV64 \| QEMU virt\s+hart 0 \| BSS OK \| DTB magic OK\s+Breakpoint at 0x[0-9a-f]+\s+Breakpoint resumed\s+Timer: 100 ticks\s+Physical pages: OK\s+Type help for commands\.\s+vantcore>') {
                     throw 'Unexpected boot sequence'
                 }
                 Get-Content boot.log -Tail 6
