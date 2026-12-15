@@ -6,6 +6,12 @@ SECTIONS {
     .text : { KEEP(*(.text.boot)) *(.text*) }
     .rodata : { *(.rodata* .srodata*) }
     . = ALIGN(4096);
+    .user : {
+        __user_start = .;
+        KEEP(*(.user))
+    }
+    ASSERT(SIZEOF(.user) <= 4096, "demo must fit one page")
+    . = ALIGN(4096);
     __writable_start = .;
     .data : { *(.data* .sdata*) }
     .bss (NOLOAD) : ALIGN(16) {

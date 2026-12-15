@@ -1,8 +1,9 @@
+#include "tasks.h"
 #include "memory.h"
 #include "board.h"
 
 typedef unsigned long word;
-enum { VALID = 1, READ = 2, WRITE = 4, EXEC = 8, ACCESSED = 64, DIRTY = 128 };
+enum { VALID = 1, READ = 2, WRITE = 4, EXEC = 8, ACCESSED = 64, USER = 16, DIRTY = 128 };
 #define LARGE (512UL * PAGE_SIZE)
 #define RW (READ | WRITE | DIRTY)
 extern char __image_start[], __writable_start[];
@@ -28,6 +29,15 @@ static word *map(word *table, word va, word pa, unsigned level, word flags)
     return 0;
 }
 
+extern char __user_start[];
+static word *stack_slot;
+
+void user_stack(void *page)
+{
+    *stack_slot = page ? ((word)page >> 2) | VALID | RW | ACCESSED | USER : 0;
+    __asm__ volatile ("sfence.vma" ::: "memory");
+}
+
 int sv39_init(void)
 {
     word *root = page_alloc();
@@ -40,6 +50,12 @@ int sv39_init(void)
         p += large ? LARGE : PAGE_SIZE;
     }
     if (!map(root,UART_BASE,UART_BASE,0,RW)) return 0;
+
+    // Only the demo code and current stack are accessible from U-mode.
+    if (!map(root,USER_CODE,(word)__user_start,0,READ | EXEC | USER)) return 0;
+    stack_slot = map(root,USER_STACK,0,0,RW);
+    if (!stack_slot) return 0;
+    user_stack(0);
 
     // Check actual translation via a temporary alias outside the RAM range.
     volatile word *page = page_alloc();

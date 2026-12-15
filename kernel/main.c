@@ -1,3 +1,4 @@
+#include "tasks.h"
 #include "memory.h"
 #include "board.h"
 #include "console.h"
@@ -47,5 +48,10 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     unsigned long before = timer_ticks();
     while (timer_ticks() == before) __asm__ volatile ("wfi");
     print("Sv39: translation OK\n");
+    print("Round robin: ");
+    if (!tasks_run(0)) { print("Scheduler failed\n"); return; }
+    print("Isolation: ");
+    if (!tasks_run(1)) { print("Isolation failed\n"); return; }
+    print("U-mode: OK\n");
     shell(hart);
 }

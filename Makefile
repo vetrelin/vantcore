@@ -1,8 +1,8 @@
 CROSS ?= riscv64-unknown-elf-
 FLAGS = -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -mno-relax \
         -ffreestanding -nostdlib -fno-stack-protector -Wall -Wextra -Werror -Og -g
-COMMON = arch/riscv/sv39.c  arch/riscv/start.S arch/riscv/trap.S arch/riscv/trap.c kernel/main.c kernel/shell.c kernel/fetch.c kernel/memory.c
-DEPS = include/memory.h kernel/logo.h include/console.h include/fetch.h include/trap.h arch/riscv/kernel.ld Makefile
+COMMON = arch/riscv/sv39.c arch/riscv/switch.S kernel/tasks.c user/demo.c arch/riscv/start.S arch/riscv/trap.S arch/riscv/trap.c kernel/main.c kernel/shell.c kernel/fetch.c kernel/memory.c
+DEPS = include/tasks.h  include/memory.h kernel/logo.h include/console.h include/fetch.h include/trap.h arch/riscv/kernel.ld Makefile
 .PHONY: all run mqpro
 all: vantcore.elf
 mqpro: vantcore-mqpro.Image

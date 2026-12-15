@@ -1,3 +1,4 @@
+#include "tasks.h"
 #include "console.h"
 #include "trap.h"
 #include "fetch.h"
@@ -28,7 +29,10 @@ void shell(unsigned long hart)
             while (n && line[n-1] == ' ') --n;
             line[n] = 0;
             if (equal(line, "fetch")) fetch(hart);
-            else if (equal(line, "help")) print("fetch  System information\nclear  Clear screen\nhelp   List commands\n");
+            else if (equal(line, "demo")) {
+                print(tasks_run(0) ? "Both tasks exited\n" : "Task test failed\n");
+            }
+            else if (equal(line, "help")) print("demo   Run two user tasks\nfetch  System information\nclear  Clear screen\nhelp   List commands\n");
             else if (equal(line, "clear")) print("\033[2J\033[H");
             else if (n) print("Unknown command. Type help.\n");
             n = 0;
