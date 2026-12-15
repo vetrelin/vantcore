@@ -16,7 +16,8 @@ void print(const char *s)
 void kmain(unsigned long hart, const unsigned char *dtb)
 {
     traps_init();
-    print("Vantcore 0.3-dev | RV64 | " BOARD_NAME "\n");
+    console_init();
+    print("Vantcore " VERSION " | RV64 | " BOARD_NAME "\n");
     if (boot_count++ || hart != 0) {
         print("Unexpected boot state\n");
         return;
@@ -33,5 +34,5 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     while (timer_ticks() < 100)
         __asm__ volatile ("wfi");
     print("Timer: 100 ticks\n");
-    print("Vantcore: idle\n");
+    shell(dtb, hart);
 }
