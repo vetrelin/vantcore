@@ -1,4 +1,4 @@
-# <img src="assets/vantcore.svg" width="80" align="absmiddle" alt=""> Vantcore
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/vantcore-dark.svg"><img src="assets/vantcore.svg" width="80" align="absmiddle" alt=""></picture> Vantcore
 
 Ядро операционной системы для одноплатных компьютеров на RISC-V. Написано на C и ассемблере.
 
