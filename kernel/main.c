@@ -1,8 +1,9 @@
 #include "console.h"
+#include "trap.h"
 
 static volatile unsigned long boot_count;
 
-static void print(const char *s)
+void print(const char *s)
 {
     while (*s) {
         if (*s == '\n')
@@ -13,7 +14,8 @@ static void print(const char *s)
 
 void kmain(unsigned long hart, const unsigned char *dtb)
 {
-    print("Vantcore 0.1 | RV64\n");
+    traps_init();
+    print("Vantcore 0.2 | RV64\n");
     if (boot_count++ || hart != 0) {
         print("Unexpected boot state\n");
         return;
@@ -24,5 +26,11 @@ void kmain(unsigned long hart, const unsigned char *dtb)
         return;
     }
     print("hart 0 | BSS OK | DTB magic OK\n");
+    test_breakpoint();
+    print("Breakpoint resumed\n");
+    timer_start();
+    while (timer_ticks() < 100)
+        __asm__ volatile ("wfi");
+    print("Timer: 100 ticks\n");
     print("Vantcore: idle\n");
 }
