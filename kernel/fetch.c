@@ -90,34 +90,48 @@ static void number(unsigned long n)
     while (i < sizeof buf) console_putc(buf[i++]);
 }
 
-// Monospace rendition of the Vantcore mark, two pixels high per cell.
-static const char *const logo[] = {
-    "################",
-    "  #############",
-    "    #########                         ##",
-    "     #######                      ##   #",
-    "      #####                  ###    ##",
-    "       ###       ##########      ###",
-    "       ##     ###################  ##",
-    "       #    ########    ############",
-    "          ########   ##   ##  #  ####",
-    "         #######   ##  ##  # # ##   ##",
-    "        ######   ##   ##   #  ##     #",
-    "       #####    ##   ##     #   #",
-    "      ####          #           #"
-};
+#include "logo.h"
 
-void fetch(Bytes dtb, unsigned long hart)
+static int pixel(unsigned x, unsigned y)
+{
+    return (mark[y][x / 8] >> (7 - x % 8)) & 1;
+}
+
+// QEMU's graphical serial console has an 8x16 bitmap font.
+static void compact_row(unsigned row)
+{
+    unsigned y = row * 3;
+    print("\033[1;36m");
+    for (unsigned col = 0; col < 44; ++col) {
+        unsigned x = (col * 66 + 21) / 43;
+        console_putc(pixel(x,y+1) ? '#' : pixel(x,y) ? '\'' :
+                     pixel(x,y+2) ? '_' : ' ');
+    }
+    print("\033[0m  ");
+}
+
+static void full_logo(void)
+{
+    static const char *const blocks[] = {" ", "\xe2\x96\x80", "\xe2\x96\x84", "\xe2\x96\x88"};
+    print("\033[1;36m");
+    for (unsigned y = 0; y < 39; y += 2) {
+        for (unsigned x = 0; x < 67; ++x)
+            print(blocks[pixel(x,y) | (pixel(x,y+1) << 1)]);
+        print("\n");
+    }
+    print("\033[0m");
+}
+
+void fetch(Bytes dtb, unsigned long hart, int full)
 {
     unsigned long ram = memory_bytes(dtb), now;
     __asm__ volatile ("rdtime %0" : "=r"(now));
     print("\n");
-    for (unsigned i = 0; i < sizeof logo / sizeof *logo; ++i) {
-        unsigned j = 0;
-        while (logo[i][j]) console_putc(logo[i][j++]);
-        if (i >= 1 && i <= 10) while (j++ < 43) console_putc(' ');
+    for (unsigned i = 0; i < 13; ++i) {
+        if (!full) compact_row(i);
+        else if (i < 1 || i > 10) continue;
         switch (i) {
-        case 1: print("Vantcore " VERSION); break;
+        case 1: print("\033[1;36mVantcore " VERSION "\033[0m"); break;
         case 2: print("---------------------"); break;
         case 3: print("Target    " BOARD_NAME); break;
         case 4: print("Arch      RV"); number(__riscv_xlen); break;
@@ -134,5 +148,6 @@ void fetch(Bytes dtb, unsigned long hart)
         }
         print("\n");
     }
+    if (full) full_logo();
     print("\n");
 }
