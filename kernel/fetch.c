@@ -21,17 +21,14 @@ static int pixel(unsigned x, unsigned y)
     return (mark[y][x / 8] >> (7 - x % 8)) & 1;
 }
 
-// Paint contiguous runs with the ANSI background; never draw punctuation.
 static void logo_row(unsigned row)
 {
-    int on = 0;
+    unsigned y = row * 3;
+    print("\033[1;36m");
     for (unsigned col = 0; col < 44; ++col) {
         unsigned x = (col * 66 + 21) / 43;
-        unsigned y = 3*row;
-        int filled = pixel(x,y) + pixel(x,y+1) + pixel(x,y+2) >= 2;
-        if (filled != on) print(filled ? "\033[46m" : "\033[0m");
-        console_putc(' ');
-        on = filled;
+        console_putc(pixel(x,y+1) ? '#' : pixel(x,y) ? '\'' :
+                     pixel(x,y+2) ? '_' : ' ');
     }
     print("\033[0m  ");
 }
@@ -45,7 +42,7 @@ void fetch(unsigned long hart)
         logo_row(i);
         switch (i) {
         case 1: print("\033[1;36mVantcore " VERSION "\033[0m"); break;
-        case 2: break;
+        case 2: print("---------------------"); break;
         case 3: print("Target    " BOARD_NAME); break;
         case 4: print("Arch      RV"); number(__riscv_xlen); break;
         case 5: print("Hart ID   "); number(hart); break;

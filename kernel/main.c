@@ -40,5 +40,12 @@ void kmain(unsigned long hart, const unsigned char *dtb)
         return;
     }
     print("Physical pages: OK\n");
+    if (!sv39_init()) {
+        print("Sv39 initialization failed\n");
+        return;
+    }
+    unsigned long before = timer_ticks();
+    while (timer_ticks() == before) __asm__ volatile ("wfi");
+    print("Sv39: translation OK\n");
     shell(hart);
 }

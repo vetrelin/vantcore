@@ -3,6 +3,6 @@ void console_putc(char c);
 
 int console_read(void);
 void shell(unsigned long hart);
-#define VERSION "0.4-dev"
+#define VERSION "0.4"
 
 void console_init(void);

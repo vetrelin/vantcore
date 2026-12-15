@@ -171,3 +171,5 @@ int memory_init(Bytes dt)
         || page_free((void *)a) || page_alloc() != a || *a) return 0;
     return page_free(b) && page_free((void *)a) && used == 0;
 }
+
+unsigned long pool_end(void) { return limit; }

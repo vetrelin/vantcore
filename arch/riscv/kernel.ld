@@ -6,6 +6,7 @@ SECTIONS {
     .text : { KEEP(*(.text.boot)) *(.text*) }
     .rodata : { *(.rodata* .srodata*) }
     . = ALIGN(4096);
+    __writable_start = .;
     .data : { *(.data* .sdata*) }
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;

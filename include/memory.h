@@ -6,3 +6,6 @@ unsigned long free_pages(void);
 unsigned long used_pages(void);
 void *page_alloc(void);
 int page_free(void *page);
+
+unsigned long pool_end(void);
+int sv39_init(void);
