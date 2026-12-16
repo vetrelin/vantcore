@@ -1,5 +1,7 @@
-"""Check both VantFS generations and optionally rebuild into a NEW v2 file."""
+"""Check both VantFS generations and optionally rebuild into a NEW v3 file."""
 import argparse
+import os
+import tempfile
 from pathlib import Path
 import struct
 import sys
@@ -49,12 +51,22 @@ def v1(image, bank):
     return generation, nodes
 
 
-def v2(image, bank):
+def levels(size):
+    if size <= 248:
+        return 0
+    if size <= 31*512:
+        return 1
+    if size <= 31*64*512:
+        return 2
+    return 3
+
+
+def indexed(image, bank, version):
     root = bytearray(image[bank*512:bank*512+512])
     magic, check, generation, sectors = struct.unpack_from("<4sIII", root)
     root[4:8] = bytes(4)
-    require(magic == b"VFS2" and check == crc32(root) and not any(root[16:32])
-            and sectors*512 == len(image), "invalid v2 root")
+    require(magic == version and check == crc32(root) and not any(root[16:32])
+            and sectors*512 == len(image), "invalid root")
     nodes, used = {}, {0, 1}
 
     def read(b, checksum):
@@ -88,10 +100,23 @@ def v2(image, bank):
             name = bytes(node[:256]).split(b"\0")[0]
             size, flags = struct.unpack_from("<II", node, 256)
             require(not flags and not node[255] and crc32(name) == key, "invalid inode")
-            data = b"".join(walk(node[264:], size, 512*64*64))
+            depth = 3 if version == b"VFS2" else levels(size)
+            if depth:
+                data = b"".join(walk(node[264:], size, 512*64**(depth-1)))
+            else:
+                require(not any(node[264+size:]), "nonzero inline padding")
+                data = node[264:264+size]
             nodes[group*32+i+1] = parent, kind, name, data
     validate(nodes)
     return generation, nodes
+
+
+def v2(image, bank):
+    return indexed(image, bank, b"VFS2")
+
+
+def v3(image, bank):
+    return indexed(image, bank, b"VFS3")
 
 
 def rebuild(nodes, size):
@@ -108,7 +133,8 @@ def rebuild(nodes, size):
         group, index = divmod(n-1, 32)
         table = groups.setdefault(group, bytearray(512))
         refs = data
-        for _ in range(3):
+        require(len(data) <= 31*64*64*512, "file too large for v3")
+        for _ in range(levels(len(data))):
             refs = b"".join(add(refs[i:i+512]) for i in range(0, len(refs), 512))
         inode = add(struct.pack("<256sII", name, len(data), 0) + refs)
         struct.pack_into("<HHI8s", table, index*16, parent, kind, crc32(name), inode)
@@ -117,19 +143,38 @@ def rebuild(nodes, size):
         root[32+group*8:40+group*8] = add(table)
     size = max(size, len(image)+512)
     require(size <= 64*1024*1024, "rebuilt image too large")
-    struct.pack_into("<4sIII", root, 0, b"VFS2", 0, 0, size//512)
+    struct.pack_into("<4sIII", root, 0, b"VFS3", 0, 0, size//512)
     struct.pack_into("<I", root, 4, crc32(root))
     image[:1024] = root*2
     image.extend(bytes(size-len(image)))
-    require(v2(image, 0)[1] == nodes, "rebuilt data mismatch")
+    require(v3(image, 0)[1] == nodes, "rebuilt data mismatch")
     return image
 
 
-def check(path, dest):
+def save_new(dest, data):
+    # Publish only a complete image, without replacing an existing path.
+    tmp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if os.name == "nt":
+            os.rename(tmp.name, dest)
+        else:
+            os.link(tmp.name, dest)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def check(path, dest, upgrade=False):
     size = path.stat().st_size
     require(4096 <= size <= 64*1024*1024 and size % 512 == 0, "unsupported disk size")
     image = path.read_bytes()
-    parser = v2 if b"VFS2" in (image[:4], image[512:516]) else v1
+    headers = (image[:4], image[512:516])
+    parser = v3 if b"VFS3" in headers else v2 if b"VFS2" in headers else v1
+    if upgrade:
+        require(parser is v2, "automatic upgrade expects a v2 disk")
     best, failures = None, 0
     for bank in (0, 1):
         try:
@@ -144,10 +189,11 @@ def check(path, dest):
     require(best is not None, "no valid generation")
     if parser is v1:
         print("V1 has no data checksums. Verify file contents separately.")
+    if upgrade:
+        require(not failures, "automatic upgrade stopped: inspect both banks and use --copy for recovery")
     if dest:
         data = rebuild(best[1], size)
-        with dest.open("xb") as out:
-            out.write(data)
+        save_new(dest, data)
         print(f"copied generation {best[0]} to {dest}")
         return 0
     return int(bool(failures))
@@ -156,9 +202,11 @@ def check(path, dest):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("disk", type=Path)
-    cli.add_argument("--copy", type=Path, help="copy the newest valid generation to a new file")
+    output = cli.add_mutually_exclusive_group()
+    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new v3 file")
+    output.add_argument("--upgrade", type=Path, help="upgrade a healthy v2 disk into a new v3 file")
     args = cli.parse_args()
     try:
-        sys.exit(check(args.disk, args.copy))
+        sys.exit(check(args.disk, args.copy or args.upgrade, args.upgrade is not None))
     except (OSError, ValueError) as error:
         sys.exit(f"fsck: {error}")

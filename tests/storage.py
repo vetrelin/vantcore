@@ -11,6 +11,6 @@ with tempfile.TemporaryDirectory() as tmp:
     disk = pathlib.Path(tmp)/"empty.img"
     subprocess.run([sys.executable, root/"tools/mkfs.py", disk], check=True)
     subprocess.run([os.environ.get("HOSTCC", "gcc"), "-std=c11", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-Iinclude", "tests/storage.c",
-                    "fs/vantfs.c", "-o", exe], cwd=root, check=True)
+                    "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-Iinclude", "tests/storage.c",
+                    "fs/vantfs.c", "fs/vfs.c", "lib/string.c", "-o", exe], cwd=root, check=True)
     subprocess.run([exe, disk], check=True)

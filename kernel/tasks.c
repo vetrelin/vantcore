@@ -19,13 +19,14 @@ static long dispatch(struct task *t)
 {
     word nr = t->x[17], fd = t->x[10], addr = t->x[11], len = t->x[12];
     if (nr == SYS_OPEN) {
-        if (fd < USER_STACK || fd >= USER_TOP || addr > 15) return BAD_PATH;
+        if (fd < USER_STACK || fd >= USER_TOP || addr > OPEN_MASK) return BAD_PATH;
         const char *path = (char *)t->stack + (fd-USER_STACK);
         for (word i = 0; i < USER_TOP-fd && i < PATH_MAX_V; ++i)
             if (!path[i]) return vfs_open(&t->files,path,addr);
         return BAD_PATH;
     }
     if (fd >= 11) return BAD_FD;
+    if (nr == SYS_COMMIT) return vfs_commit(&t->files,fd);
     if (nr == SYS_CLOSE) return vfs_close(&t->files,fd);
     if (addr < USER_STACK || addr >= USER_TOP || len > USER_TOP-addr) return BAD_PATH;
     char *buf = (char *)t->stack + (addr-USER_STACK);
@@ -40,7 +41,7 @@ static long dispatch(struct task *t)
 static void init_task(struct task *t)
 {
     for (unsigned j = 0; j < 32; ++j) t->x[j] = 0;
-    for (unsigned i = 0; i < 8; ++i) t->files.slot[i].node = 0;
+    vfs_init_files(&t->files);
     t->pc = USER_CODE;
     t->writes = t->done = 0;
     t->x[2] = USER_TOP;
@@ -95,8 +96,10 @@ int tasks_run(int fault_test)
     }
     user_stack(0);
     __asm__ volatile ("csrw sstatus, %0" :: "r"(status) : "memory");
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < 2; ++i) {
+        vfs_close_all(&tasks[i].files);
         if (!page_free(tasks[i].stack)) ok = 0;
+    }
     print("\n");
     return ok && finished == 2 && faults == (unsigned)fault_test &&
            (fault_test || switches >= 2) && used_pages() == baseline;
@@ -136,6 +139,7 @@ int copy_task(const char *src, const char *dst)
     }
     user_stack(0);
     __asm__ volatile ("csrw sstatus, %0" :: "r"(status) : "memory");
+    vfs_close_all(&t.files);
     page_free(t.stack);
     return result;
 }

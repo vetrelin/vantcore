@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -47,7 +48,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /"):
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.1 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.2 | RV64 | QEMU virt" in log
             yield run
         finally:
             serial.close()
@@ -67,7 +68,7 @@ def fsck(src, *options, succeeds=True):
 
 
 def migrate(tmp):
-    old, new = tmp/"v1.img", tmp/"v2.img"
+    old, new = tmp/"v1.img", tmp/"v3.img"
     content = b"legacy contents\n"*2100
     catalog = bytearray(4096)
     catalog[:4] = b"VFS1"
@@ -90,6 +91,91 @@ def migrate(tmp):
     fsck(new)
 
 
+def legacy_volume():
+    # Build a v2 image independently of the current mkfs and repair utility.
+    image = bytearray(1024)
+
+    def sector(data):
+        b = len(image)//512
+        payload = data.ljust(512, b"\0")
+        image.extend(payload)
+        return struct.pack("<II", b, zlib.crc32(payload))
+
+    groups = bytearray()
+    for group in range(60):
+        slots = bytearray()
+        for i in range(32):
+            name = f"item{32*group+i}".encode()
+            refs = sector(sector(sector(b"hello\n")))
+            node = sector(struct.pack("<256sII", name, 6, 0) + refs)
+            slots.extend(struct.pack("<HHI", 0, 1, zlib.crc32(name)) + node)
+        groups.extend(sector(slots))
+    root = bytearray(struct.pack("<4sIII16x", b"VFS2", 0, 41, 8192) + groups)
+    struct.pack_into("<I", root, 4, zlib.crc32(root))
+    image[:1024] = root*2
+    assert len(image) == 7742*512
+    return image.ljust(8192*512, b"\0")
+
+
+def upgrade(tmp):
+    old, new = tmp/"v2.img", tmp/"upgraded.img"
+    raw = legacy_volume()
+    old.write_bytes(raw)
+    fsck(old, "--upgrade", new)
+    assert raw == old.read_bytes()
+    converted = new.read_bytes()
+    fsck(old, "--upgrade", new, succeeds=False)
+    assert new.read_bytes() == converted
+    fsck(new)
+    with boot(new) as run:
+        info = run("df")
+        print(info, flush=True)
+        assert "6210/8192 sectors free" in info and "1920/1920" in info
+        assert "In use    17 pages" in run("fetch")
+        for i in (0, 31, 32, 63, 64, 1024, 1919):
+            assert run(f"cat item{i}") == "hello\n"
+        assert "No space" in run("touch extra")
+        assert not run("rm item900")
+        assert not run("cp item1919 extra")
+    with boot(new) as run:
+        assert run("cat extra") == "hello\n"
+        assert "Not found" in run("cat item900")
+    raw[4] ^= 1
+    old.write_bytes(raw)
+    dest = tmp/"refused.img"
+    fsck(old, "--upgrade", dest, succeeds=False)
+    assert not dest.exists() and old.read_bytes() == raw
+
+
+def copy_full(tmp):
+    # Three data sectors. With a filler the second write fits but publishing
+    # the complete copy requires one sector more than the disk has left.
+    disk = tmp/"full.img"
+    subprocess.run([sys.executable, ROOT/"tools/mkfs.py", disk, "--sectors", "12"], check=True)
+    line = "x"*512
+    data = (line+"\n")*2
+    with boot(disk) as run:
+        assert not run("write note " + line)
+        assert not run("append note " + line)
+        assert not run("touch filler")
+        before = run("df")
+        assert "4/12 sectors free" in before, before
+        for _ in range(2):
+            assert "No space" in run("cp note copy")
+            assert run("df") == before
+            assert "Not found" in run("cat copy")
+        assert run("cat note") == data
+    with boot(disk) as run:
+        assert run("df") == before and "Not found" in run("cat copy")
+        assert not run("rm filler")
+        assert not run("cp note copy")
+        assert run("cat copy") == data
+        assert "Already exists" in run("cp note copy")
+    with boot(disk) as run:
+        assert run("cat copy") == run("cat note") == data
+    fsck(disk)
+
+
 def check(tmp):
     disk = tmp/"test.img"
     create(disk)
@@ -97,6 +183,12 @@ def check(tmp):
     data = "".join(line + "\n" for line in lines)
     with boot(disk, 8) as run:
         assert run("pwd") == "/\n"
+        assert "VantFS v3" in run("df")
+        assert not run("touch empty")
+        assert not run("cp empty other")
+        assert run("cat other") == ""
+        assert not run("rm empty") and not run("rm other")
+        assert "In use    8 pages" in run("fetch")
         assert not run("mkdir docs")
         assert "Already exists" in run("mkdir docs")
         assert not run("cd docs")
@@ -106,7 +198,9 @@ def check(tmp):
             assert not run("append note " + line)
         assert not run("touch note")
         assert run("cat ./note") == data
+        before = int(run("df").splitlines()[0].split()[-1])
         assert not run("cp note /copy")
+        assert int(run("df").splitlines()[0].split()[-1]) == before + 1
         assert "Already exists" in run("cp note /copy")
         assert "Not a directory" in run("cd note")
         long = "x"*255
@@ -157,6 +251,8 @@ def check(tmp):
     subprocess.run([sys.executable, ROOT/"tools/mkfs.py", small, "--sectors", "8"], check=True)
     with boot(small) as run:
         assert not run("write a kept")
+        for name in ("b1", "b2", "b3"):
+            assert not run("touch " + name)
         assert "No space" in run("write a replaced")
         assert "No space" in run("write b new")
         assert "Not found" in run("cat b")
@@ -165,6 +261,7 @@ def check(tmp):
         assert run("cat a") == "kept\n"
         assert not run("rm a")
         assert not run("write b reused")
+    copy_full(tmp)
     large = tmp/"many.img"
     create(large)
     with boot(large) as run:
@@ -191,6 +288,7 @@ def check(tmp):
         assert run("cat f69") == "old-data\n"
         assert not run("write f69 repaired")
     migrate(tmp)
+    upgrade(tmp)
     print("VantFS tests passed")
 
 

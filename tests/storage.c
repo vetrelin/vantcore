@@ -11,6 +11,9 @@ static unsigned char media[BYTES], snapshot[BYTES], model[BYTES], result[BYTES];
 static int step, fail, torn, pages;
 static const struct fs_ops *fs;
 
+// vfs_pwd is the only VFS routine using the console.
+void print(const char *s) { (void)s; }
+
 void *page_alloc(void)
 {
     void *p = calloc(1,PAGE_SIZE);
@@ -50,7 +53,7 @@ static struct block dev = {BLOCKS,read_block,write_block,flush};
 static void mount_disk(void)
 {
     fs = vantfs_mount(&dev);
-    assert(fs);
+    assert(fs && vfs_mount(fs));
     step = fail = 0;
 }
 
@@ -71,7 +74,7 @@ static void failures(void)
     step = 0;
     assert(fs->write(n,0,buf,sizeof buf,1) == sizeof buf);
     int events = step;
-    assert(events == 15); // 8 data, 2 indices, inode, group, flush, root, flush
+    assert(events == 13); // 8 data, inode, group, flush, root, flush
     int cuts[] = {0, 7, 173, 511, 512};
     for (int i = 1; i <= events; ++i) {
         for (unsigned j = 0; j < sizeof cuts/sizeof cuts[0]; ++j) {
@@ -91,6 +94,147 @@ static void failures(void)
     mount_disk();
     assert(fs->remove(n) == 0);
     printf("%d fault injections passed\n", events*5);
+}
+
+static void layouts(void)
+{
+    // At each promotion, keep the old prefix and trim all blocks on truncate.
+    const unsigned limits[] = {248,31*SECTOR,31*64*SECTOR};
+    for (unsigned i = 0; i < sizeof limits/sizeof limits[0]; ++i) {
+        unsigned end = limits[i];
+        for (unsigned j = 0; j < end+PAGE_SIZE; ++j) model[j] = (j*23+17)%251;
+        int n = fs->create(0,"prefix",FILE_NODE,NULL,0);
+        assert(n == 1);
+        for (unsigned j = 0; j < end; j += PAGE_SIZE) {
+            unsigned len = end-j > PAGE_SIZE ? PAGE_SIZE : end-j;
+            assert(fs->write(n,j,model+j,len,0) == (int)len);
+        }
+        mount_disk();
+        verify(n,model,end);
+        memcpy(snapshot,media,BYTES);
+        for (int j = 0; j < 2; ++j) {
+            unsigned off = j ? end-1 : end;
+            unsigned len = j ? PAGE_SIZE : 1;
+            memcpy(media,snapshot,BYTES);
+            mount_disk();
+            if (j) model[off] ^= 0xff;
+            assert(fs->write(n,off,model+off,len,0) == (int)len);
+            mount_disk();
+            verify(n,model,off+len);
+            assert(fs->write(n,0,"tiny",4,1) == 4);
+            mount_disk();
+            verify(n,"tiny",4);
+            struct fs_info s;
+            fs->info(&s);
+            assert(s.available == BLOCKS-4);
+            assert(!fs->remove(n));
+            assert(pages == 1);
+        }
+    }
+    puts("all three storage transitions and truncation passed");
+}
+
+enum { STAGED = OPEN_CREATE | OPEN_WRITE | OPEN_EXCL | OPEN_STAGED };
+
+static int copy_data(unsigned length)
+{
+    struct files files;
+    vfs_init_files(&files);
+    int fd = vfs_open(&files,"dst",STAGED);
+    assert(fd >= 3);
+    for (unsigned off = 0; off < length; off += 1024) {
+        unsigned len = length-off > 1024 ? 1024 : length-off;
+        int rc = vfs_write(&files,fd,model+off,len);
+        assert(fs->lookup(0,"dst") == NOT_FOUND);
+        if (rc < 0) {
+            // Even a mistaken commit after a failed write cannot publish a prefix.
+            assert(vfs_commit(&files,fd) == rc);
+            return rc;
+        }
+        assert(rc == (int)len);
+    }
+    return vfs_commit(&files,fd);
+}
+
+static void staged_copy(void)
+{
+    unsigned len = 17*1024+53;
+    int n = fs->create(0,"src",FILE_NODE,"source",6);
+    assert(n == 1);
+    struct fs_info before, after;
+    fs->info(&before);
+    struct files files;
+    vfs_init_files(&files);
+    int fd = vfs_open(&files,"dst",STAGED);
+    assert(fd >= 3 && vfs_read(&files,fd,result,1) == BAD_FD);
+    assert(vfs_write(&files,fd,model,1024) == 1024);
+    vfs_close_all(&files);
+    fs->info(&after);
+    assert(before.available == after.available && pages == 2);
+    assert(fs->lookup(0,"dst") == NOT_FOUND);
+
+    // Competing exclusive creations must never overwrite a committed file.
+    fd = vfs_open(&files,"dst",STAGED);
+    int other = vfs_open(&files,"dst",STAGED);
+    assert(fd >= 3 && other >= 3);
+    assert(vfs_write(&files,other,model,1024) == 1024);
+    assert(vfs_commit(&files,fd) == 0 && vfs_commit(&files,other) == EXISTS);
+    assert(fs->size(2) == 0 && !fs->remove(2));
+    fs->info(&before);
+    memcpy(snapshot,media,BYTES);
+    step = 0;
+    assert(!copy_data(len));
+    int events = step;
+    fs->info(&after);
+    assert(after.generation == before.generation+1);
+    assert(events > 30);
+    verify(2,model,len);
+    const int cuts[] = {0, 7, 173, 511, 512};
+    for (int i = 1; i <= events; ++i) {
+        for (unsigned j = 0; j < sizeof cuts/sizeof cuts[0]; ++j) {
+            memcpy(media,snapshot,BYTES);
+            mount_disk();
+            fail = i;
+            torn = cuts[j];
+            assert(copy_data(len) == IO_ERROR);
+            fs->info(&after);
+            assert(pages == 2 && fs->lookup(0,"dst") == NOT_FOUND);
+            assert(after.degraded || after.available == before.available);
+            mount_disk();
+            verify(n,"source",6);
+            int id = fs->lookup(0,"dst");
+            if (id > 0) verify(id,model,len);
+            else assert(id == NOT_FOUND);
+        }
+    }
+    memcpy(media,snapshot,BYTES);
+    mount_disk();
+    assert(!fs->remove(n));
+    printf("%d interrupted staged copies passed\n", events*5);
+}
+
+static void density(void)
+{
+    struct fs_info s;
+    char name[16];
+    for (int i = 0; i < 1920; ++i) {
+        snprintf(name,sizeof name,"item%d",i);
+        assert(fs->create(0,name,FILE_NODE,"hello\n",6) == i+1);
+    }
+    assert(fs->create(0,"extra",FILE_NODE,NULL,0) == FULL);
+    fs->info(&s);
+    assert(s.available == BLOCKS-2-60-1920 && pages == 10);
+    mount_disk();
+    for (int i = 1919; i >= 0; --i) {
+        snprintf(name,sizeof name,"item%d",i);
+        assert(fs->lookup(0,name) == i+1);
+        verify(i+1,"hello\n",6);
+        assert(!fs->remove(i+1));
+        assert(fs->lookup(0,name) == NOT_FOUND);
+    }
+    fs->info(&s);
+    assert(!s.nodes && s.available == BLOCKS-2 && pages == 1);
+    puts("1920 small files: 1980 sectors plus two roots, cache released");
 }
 
 static void boundaries(void)
@@ -203,6 +347,9 @@ int main(int argc, char **argv)
     fclose(f);
     mount_disk();
     failures();
+    layouts();
+    staged_copy();
+    density();
     boundaries();
     workload();
     fragmentation();

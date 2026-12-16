@@ -1,8 +1,9 @@
 CROSS ?= riscv64-unknown-elf-
+OPT ?= -Os
 FLAGS = -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -mno-relax \
-        -ffreestanding -nostdlib -fno-stack-protector -Wall -Wextra -Werror -Og -g
-COMMON = fs/vfs.c fs/vantfs.c kernel/files.c arch/riscv/sv39.c arch/riscv/switch.S kernel/tasks.c user/demo.c arch/riscv/start.S arch/riscv/trap.S arch/riscv/trap.c kernel/main.c kernel/shell.c kernel/fetch.c kernel/memory.c
-DEPS = include/syscall.h include/block.h include/vfs.h include/tasks.h include/memory.h kernel/logo.h include/console.h include/fetch.h include/trap.h arch/riscv/kernel.ld Makefile
+        -ffreestanding -nostdlib -fno-stack-protector -Wall -Wextra -Werror $(OPT) -g
+COMMON = lib/string.c fs/vfs.c fs/vantfs.c kernel/files.c arch/riscv/sv39.c arch/riscv/switch.S kernel/tasks.c user/demo.c arch/riscv/start.S arch/riscv/trap.S arch/riscv/trap.c kernel/main.c kernel/shell.c kernel/fetch.c kernel/memory.c
+DEPS = include/kstring.h include/syscall.h include/block.h include/vfs.h include/tasks.h include/memory.h kernel/logo.h include/console.h include/fetch.h include/trap.h arch/riscv/kernel.ld Makefile
 .PHONY: all run mqpro
 all: vantcore.elf
 mqpro: vantcore-mqpro.Image
@@ -24,12 +25,17 @@ PYTHON = C:/msys64/mingw64/bin/python3.exe
 endif
 endif
 
-vantcore-v2.img:
+# Never change a previous image in place. Copy a clean v2 volume on first run.
+vantcore-v3.img:
+ifneq ($(wildcard vantcore-v2.img),)
+	$(PYTHON) tools/fsck.py vantcore-v2.img --upgrade $@
+else
 	$(PYTHON) tools/mkfs.py $@
+endif
 
 QEMU = qemu-system-riscv64 -M virt -m 128M -smp 1 -bios default -nographic
-run: vantcore.elf vantcore-v2.img
-	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v2.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
+run: vantcore.elf vantcore-v3.img
+	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v3.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
 
 .PHONY: test
 test: vantcore.Image mqpro

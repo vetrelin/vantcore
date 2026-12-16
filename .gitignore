@@ -4,4 +4,6 @@
 /boot.log
 /vantcore.img
 /vantcore-v2.img
+/vantcore-v3.img
+/tests/__pycache__/
 /tools/__pycache__/

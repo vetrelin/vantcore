@@ -35,16 +35,20 @@ void copy_program(word src, word dst)
     char buf[1024];
     long in = syscall(SYS_OPEN,src,0,0), rc = in;
     if (in >= 0) {
-        long out = syscall(SYS_OPEN,dst,OPEN_WRITE | OPEN_CREATE | OPEN_EXCL,0);
+        long out = syscall(SYS_OPEN,dst,OPEN_WRITE | OPEN_CREATE | OPEN_EXCL | OPEN_STAGED,0);
         rc = out;
         if (out >= 0) {
             for (;;) {
                 rc = syscall(SYS_READ,in,(word)buf,sizeof buf);
                 if (rc <= 0) break;
-                rc = syscall(SYS_WRITE,out,(word)buf,rc);
-                if (rc < 0) break;
+                long written = syscall(SYS_WRITE,out,(word)buf,rc);
+                if (written != rc) {
+                    rc = written < 0 ? written : IO_ERROR;
+                    break;
+                }
             }
-            syscall(SYS_CLOSE,out,0,0);
+            if (!rc) rc = syscall(SYS_COMMIT,out,0,0);
+            else syscall(SYS_CLOSE,out,0,0);
         }
         syscall(SYS_CLOSE,in,0,0);
     }

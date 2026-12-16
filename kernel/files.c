@@ -39,7 +39,7 @@ static int command(char *line)
         struct fs_info s;
         int rc = vfs_info(&s);
         if (rc < 0) return rc;
-        print("VantFS v2  generation "); count(s.generation);
+        print("VantFS v3  generation "); count(s.generation);
         print(s.degraded ? "  read-only\n" : "\n");
         count(s.available); print("/"); count(s.sectors); print(" sectors free (512 B)\n");
         count(s.nodes); print("/"); count(s.limit); print(" nodes used\n");
@@ -68,7 +68,7 @@ static int command(char *line)
     int cat = equal(cmd,"cat");
     if (!cat && !equal(cmd,"touch")) return -12;
     struct files files;
-    for (unsigned i = 0; i < 8; ++i) files.slot[i].node = 0;
+    vfs_init_files(&files);
     int fd = vfs_open(&files,path,cat ? 0 : OPEN_CREATE);
     if (fd < 0) return fd;
     int rc = 0;
