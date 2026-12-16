@@ -1,10 +1,11 @@
 #include "vfs.h"
 #include "memory.h"
+#include "trap.h"
 #include "kstring.h"
 
-// VantFS v3. Each on-disk structure occupies one little-endian sector.
+// VantFS v4. Each on-disk structure occupies one little-endian sector.
 // A reference checks the next sector with CRC32 (IEEE).
-enum { MAGIC = 0x33534656, GROUPS = 60, SLOTS = 32, LIMIT = GROUPS*SLOTS,
+enum { MAGIC = 0x34534656, GROUPS = 60, SLOTS = 32, LIMIT = GROUPS*SLOTS,
        FAN = 64, TOP = 31, MAX_BYTES = TOP*FAN*FAN*SECTOR,
        MAP_BITS = PAGE_SIZE*8, MAPS = 4 };
 struct ref { unsigned block, crc; };
@@ -16,7 +17,9 @@ struct slot { unsigned short parent, type; unsigned hash; struct ref inode; };
 struct group { struct slot item[SLOTS]; };
 enum { INLINE_BYTES = TOP * sizeof(struct ref) };
 struct inode {
-    char name[256];
+    char name[216];
+    struct ref long_name;
+    struct attributes attr;
     unsigned size, flags;
     union { struct ref data[TOP]; unsigned char bytes[INLINE_BYTES]; };
 };
@@ -142,6 +145,21 @@ static void removed(unsigned n)
     if (*p) *p = names->next[n-1];
 }
 
+static int read_name(const struct inode *node, char *out)
+{
+    if (!node->long_name.block) {
+        if (node->long_name.crc || node->name[215]) return 0;
+        memcpy(out,node->name,sizeof node->name);
+        return 1;
+    }
+    char sector[SECTOR];
+    if (!load(node->long_name,sector) || sector[255]) return 0;
+    for (unsigned i = 0; i < sizeof node->name; ++i)
+        if (node->name[i] || !sector[i]) return 0;
+    memcpy(out,sector,256);
+    return 1;
+}
+
 static int find_before(unsigned dir, const char *name, unsigned end)
 {
     unsigned key = hash(name);
@@ -150,8 +168,9 @@ static int find_before(unsigned dir, const char *name, unsigned end)
     for (unsigned n = first; n && n < end; n = names ? names->next[n-1] : n+1) {
         struct slot *s = slot(n);
         if (!s || !s->type || s->parent != dir || s->hash != key) continue;
-        if (!load(s->inode,&node)) return IO_ERROR;
-        if (equal(node.name,name)) return n;
+        char candidate[256];
+        if (!load(s->inode,&node) || !read_name(&node,candidate)) return IO_ERROR;
+        if (equal(candidate,name)) return n;
     }
     return NOT_FOUND;
 }
@@ -165,15 +184,23 @@ static int name(unsigned n, char *out)
 {
     struct inode node;
     if (!load(slot(n)->inode,&node)) return IO_ERROR;
-    memcpy(out,node.name,sizeof node.name);
-    return 0;
+    return read_name(&node,out) ? 0 : IO_ERROR;
 }
 
-static int size(unsigned n)
+static int stat_node(unsigned n, struct file_stat *out)
 {
+    out->id = n;
+    out->type = kind(n);
+    if (!n) {
+        out->size = 0;
+        out->attr = (struct attributes){.mode=0755};
+        return 0;
+    }
     struct inode node;
     if (!load(slot(n)->inode,&node)) return IO_ERROR;
-    return node.size;
+    out->size = node.size;
+    out->attr = node.attr;
+    return 0;
 }
 
 static int list(unsigned dir, emit_fn emit)
@@ -264,6 +291,18 @@ static void trim_cache(unsigned i)
     cache[i/8] = 0;
 }
 
+static int read_file(unsigned n, unsigned off, void *dst, unsigned len);
+
+static int valid_link(unsigned n, unsigned len)
+{
+    if (!len || len >= PATH_MAX_V) return 0;
+    char target[PATH_MAX_V];
+    if (read_file(n,0,target,len) != (int)len) return 0;
+    for (unsigned i = 0; i < len; ++i)
+        if (target[i] <= ' ' || target[i] > '~') return 0;
+    return 1;
+}
+
 static int validate(void)
 {
     count = 0;
@@ -284,18 +323,21 @@ static int validate(void)
             if (s->parent || s->hash || s->inode.block || s->inode.crc) return 0;
             continue;
         }
-        if (s->type > DIR_NODE) return 0;
+        if (s->type > LINK_NODE) return 0;
         unsigned p = s->parent;
         for (unsigned depth = 0; p; ++depth) {
             if (p > LIMIT || depth >= LIMIT || kind(p) != DIR_NODE) return 0;
             p = parent(p);
         }
         struct inode node;
+        char label[256] = {0};
         if (!mark(s->inode.block,1) || !load(s->inode,&node) ||
-            !valid_name(node.name) || s->hash != hash(node.name) ||
-            find_before(s->parent,node.name,n) != NOT_FOUND || node.flags ||
+            (node.long_name.block && !mark(node.long_name.block,1)) ||
+            !read_name(&node,label) || !valid_name(label) || s->hash != hash(label) ||
+            find_before(s->parent,label,n) != NOT_FOUND || node.flags ||
+            node.attr.mode > 0777 || node.attr.reserved ||
             node.size > MAX_BYTES || (s->type == DIR_NODE && node.size) ||
-            !tree(&node,1)) return 0;
+            !tree(&node,1) || (s->type == LINK_NODE && !valid_link(n,node.size))) return 0;
         added(n,n);
     }
     return 1;
@@ -370,10 +412,12 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
     }
     bank ^= 1;
     int existed = kind(n);
-    if (!value.type) removed(n);
+    int moved = existed && value.type &&
+        (slot(n)->parent != value.parent || slot(n)->hash != value.hash);
+    if (!value.type || moved) removed(n);
     memcpy(&root,&header,SECTOR);
     *slot(n) = value;
-    if (!existed) added(n,LIMIT);
+    if (!existed || moved) added(n,LIMIT);
     if (empty) {
         mark(empty,0);
         trim_cache(i);
@@ -471,15 +515,37 @@ static int change(struct transaction *tx, struct inode *node, unsigned off,
     return 0;
 }
 
+// A long name lives in a separate checksummed sector. Short names retain
+// the same 248-byte inline capacity as v3, even with owner and timestamps.
+static int stage_name(struct transaction *tx, struct inode *node, const char *label)
+{
+    unsigned len = 0;
+    while (label[len] && len < 256) ++len;
+    if (!len || len >= 256) return BAD_PATH;
+    memset(node->name,0,sizeof node->name);
+    if (len < sizeof node->name) {
+        memcpy(node->name,label,len);
+        node->long_name = (struct ref){0};
+        return 0;
+    }
+    char sector[SECTOR] = {0};
+    memcpy(sector,label,len);
+    return stage(tx,&node->long_name,sector);
+}
+
 static int update(unsigned n, struct slot s, struct inode *node, unsigned off,
-                  const void *data, unsigned len)
+                  const void *data, unsigned len, const char *label)
 {
     struct transaction tx;
     tx.used = 0;
-    int rc = change(&tx,node,off,data,len);
+    unsigned old_name = node->long_name.block;
+    int rc = label ? stage_name(&tx,node,label) : 0;
+    if (!rc) rc = change(&tx,node,off,data,len);
     if (!rc) rc = stage(&tx,&s.inode,node);
     if (rc < 0) return cancel(&tx,rc);
-    return publish(&tx,n,s);
+    rc = publish(&tx,n,s);
+    if (!rc && old_name && !node->long_name.block) mark(old_name,0);
+    return rc;
 }
 
 static int write_file(unsigned n, unsigned off, const void *data, unsigned len, int truncate)
@@ -492,50 +558,84 @@ static int write_file(unsigned n, unsigned off, const void *data, unsigned len, 
         memset(node.data,0,sizeof node.data);
         node.size = 0;
     }
-    int rc = update(n,*slot(n),&node,off,data,len);
+    node.attr.mtime = node.attr.ctime = wall_seconds();
+    int rc = update(n,*slot(n),&node,off,data,len,0);
     if (rc < 0) return rc;
     if (truncate && !tree(&old,0)) readonly = 1;
     return len;
 }
 
-static int insert(unsigned dir, unsigned type, struct inode *node,
-                  const void *data, unsigned len)
+static int setattr(unsigned n, const struct attributes *attr)
+{
+    if (readonly) return READ_ONLY;
+    if (!n || attr->mode > 0777) return BAD_PATH;
+    struct inode node;
+    if (!load(slot(n)->inode,&node)) return IO_ERROR;
+    node.attr.owner = attr->owner;
+    node.attr.mode = attr->mode;
+    node.attr.ctime = wall_seconds();
+    return update(n,*slot(n),&node,0,0,0,0);
+}
+
+static int rename_node(unsigned n, unsigned dir, const char *label)
+{
+    if (readonly) return READ_ONLY;
+    if (!n || kind(dir) != DIR_NODE) return BAD_PATH;
+    for (unsigned p = dir; p; p = parent(p)) if (p == n) return BAD_PATH;
+    int other = lookup(dir,label);
+    if (other != NOT_FOUND) return other == (int)n ? 0 : other < 0 ? other : EXISTS;
+    struct inode node;
+    struct slot s = *slot(n);
+    if (!load(s.inode,&node)) return IO_ERROR;
+    s.parent = dir;
+    s.hash = hash(label);
+    node.attr.ctime = wall_seconds();
+    return update(n,s,&node,0,0,0,label);
+}
+
+static int insert(unsigned dir, const char *label, unsigned type, struct inode *node,
+                  const void *data, unsigned len, struct identity owner)
 {
     if (readonly) return READ_ONLY;
     unsigned n = 1;
     while (n <= LIMIT && kind(n)) ++n;
     if (n > LIMIT || !prepare((n-1)/SLOTS)) return FULL;
-    struct slot s = {dir,type,hash(node->name),{0,0}};
-    int rc = update(n,s,node,0,data,len);
+    struct slot s = {dir,type,hash(label),{0,0}};
+    node->attr.owner = owner;
+    node->attr.mode = type == DIR_NODE ? 0755 : type == LINK_NODE ? 0777 : 0644;
+    node->attr.mtime = node->attr.ctime = wall_seconds();
+    int rc = update(n,s,node,0,data,len,label);
     if (rc < 0) trim_cache((n-1)/SLOTS);
     return rc < 0 ? rc : (int)n;
 }
 
-static void init_inode(struct inode *node, const char *name)
+static int create(unsigned dir, const char *label, unsigned type, const void *data,
+                  unsigned len, struct identity owner)
 {
-    memset(node,0,sizeof *node);
-    for (unsigned i = 0; name[i]; ++i) node->name[i] = name[i];
-}
-
-static int create(unsigned dir, const char *name, unsigned type, const void *data, unsigned len)
-{
-    struct inode node;
-    init_inode(&node,name);
-    return insert(dir,type,&node,data,len);
+    struct inode node = {0};
+    return insert(dir,label,type,&node,data,len,owner);
 }
 
 // Only the descriptor owns this tree. Its sectors are reserved in the live
 // bitmap, but no root can reach them until a single successful publication.
-struct pending { struct inode node; unsigned dir; int error; };
+struct pending {
+    struct inode node;
+    unsigned dir;
+    int error;
+    struct identity owner;
+    char label[256];
+};
 _Static_assert(sizeof(struct pending) <= PAGE_SIZE, "pending inode");
 
-static int begin(struct pending **out, unsigned dir, const char *name)
+static int begin(struct pending **out, unsigned dir, const char *name, struct identity owner)
 {
     if (readonly) return READ_ONLY;
     if (count == LIMIT) return FULL;
     struct pending *p = page_alloc();
     if (!p) return FULL;
-    init_inode(&p->node,name);
+    // page_alloc returns zeroed storage.
+    for (unsigned i = 0; name[i]; ++i) p->label[i] = name[i];
+    p->owner = owner;
     p->dir = dir;
     p->error = 0;
     *out = p;
@@ -564,9 +664,9 @@ static int finish(struct pending *p, int commit)
 {
     int rc = commit ? p->error : 0;
     if (commit && !rc) {
-        int n = lookup(p->dir,p->node.name);
+        int n = lookup(p->dir,p->label);
         if (n == NOT_FOUND) {
-            rc = insert(p->dir,FILE_NODE,&p->node,0,0);
+            rc = insert(p->dir,p->label,FILE_NODE,&p->node,0,0,p->owner);
             if (rc > 0) rc = 0;
         } else rc = n < 0 ? n : EXISTS;
     }
@@ -593,6 +693,7 @@ static int remove_node(unsigned n)
     int rc = publish(&tx,n,(struct slot){0});
     if (rc < 0) return rc;
     mark(block,0);
+    if (old.long_name.block) mark(old.long_name.block,0);
     if (!tree(&old,0)) readonly = 1;
     return 0;
 }
@@ -604,7 +705,8 @@ static void info(struct fs_info *s)
 
 static const struct fs_ops ops = {
     .info=info, .lookup=lookup, .create=create, .remove=remove_node,
-    .begin=begin, .append=append, .finish=finish, .size=size, .kind=kind,
+    .begin=begin, .append=append, .finish=finish, .kind=kind,
+    .stat=stat_node, .setattr=setattr, .rename_node=rename_node,
     .parent=parent, .name=name, .list=list, .read=read_file, .write=write_file
 };
 

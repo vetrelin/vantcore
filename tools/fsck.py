@@ -1,4 +1,4 @@
-"""Check both VantFS generations and optionally rebuild into a NEW v3 file."""
+"""Check both VantFS generations and optionally rebuild into a NEW v4 file."""
 import argparse
 import os
 import tempfile
@@ -13,10 +13,18 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def default_attrs(kind):
+    return (0, 0, 0o755 if kind == 2 else 0o644, 0, 0, 0)
+
+
 def validate(nodes):
     names = set()
-    for n, (parent, kind, name, data) in nodes.items():
-        require(kind in (1, 2) and (kind == 1 or not data), "invalid node")
+    for n, (parent, kind, name, data, attrs) in nodes.items():
+        require(kind in (1, 2, 3) and (kind != 2 or not data), "invalid node")
+        require(attrs[2] <= 0o777 and attrs[3] == 0, "invalid attributes")
+        if kind == 3:
+            require(0 < len(data) < 1024 and all(32 < c < 127 for c in data),
+                    "invalid symlink target")
         require(name not in (b"", b".", b"..") and b"/" not in name
                 and all(32 < c < 127 for c in name), "invalid name")
         require((parent, name) not in names, "duplicate name")
@@ -46,7 +54,9 @@ def v1(image, bank):
         for b in range(start, start+(size+511)//512):
             require(b not in used, "overlapping extents")
             used.add(b)
-        nodes[n] = parent, kind, name.split(b"\0")[0], image[start*512:start*512+size]
+        require(kind in (1, 2), "invalid v1 type")
+        nodes[n] = (parent, kind, name.split(b"\0")[0], image[start*512:start*512+size],
+                    default_attrs(kind))
     validate(nodes)
     return generation, nodes
 
@@ -97,16 +107,30 @@ def indexed(image, bank, version):
                 continue
             parent, kind, key, b, crc = entry
             node = read(b, crc)
-            name = bytes(node[:256]).split(b"\0")[0]
+            if version == b"VFS4":
+                attrs = struct.unpack_from("<4I2Q", node, 224)
+                long_name = struct.unpack_from("<II", node, 216)
+                if long_name != (0, 0):
+                    label = read(*long_name)
+                    require(not any(node[:216]) and not label[255] and all(label[:216]),
+                            "invalid long name")
+                else:
+                    require(not node[215], "invalid short name")
+                    label = node[:216]
+            else:
+                require(kind in (1, 2) and not node[255], "invalid legacy node")
+                attrs = default_attrs(kind)
+                label = node[:256]
+            name = bytes(label).split(b"\0")[0]
             size, flags = struct.unpack_from("<II", node, 256)
-            require(not flags and not node[255] and crc32(name) == key, "invalid inode")
+            require(not flags and crc32(name) == key, "invalid inode")
             depth = 3 if version == b"VFS2" else levels(size)
             if depth:
                 data = b"".join(walk(node[264:], size, 512*64**(depth-1)))
             else:
                 require(not any(node[264+size:]), "nonzero inline padding")
                 data = node[264:264+size]
-            nodes[group*32+i+1] = parent, kind, name, data
+            nodes[group*32+i+1] = parent, kind, name, data, attrs
     validate(nodes)
     return generation, nodes
 
@@ -119,6 +143,10 @@ def v3(image, bank):
     return indexed(image, bank, b"VFS3")
 
 
+def v4(image, bank):
+    return indexed(image, bank, b"VFS4")
+
+
 def rebuild(nodes, size):
     image = bytearray(1024)
     groups = {}
@@ -129,25 +157,26 @@ def rebuild(nodes, size):
         image.extend(sector)
         return ref
 
-    for n, (parent, kind, name, data) in nodes.items():
+    for n, (parent, kind, name, data, attrs) in nodes.items():
         group, index = divmod(n-1, 32)
         table = groups.setdefault(group, bytearray(512))
         refs = data
-        require(len(data) <= 31*64*64*512, "file too large for v3")
+        require(len(data) <= 31*64*64*512, "file too large for v4")
         for _ in range(levels(len(data))):
             refs = b"".join(add(refs[i:i+512]) for i in range(0, len(refs), 512))
-        inode = add(struct.pack("<256sII", name, len(data), 0) + refs)
+        label = name.ljust(224, b"\0") if len(name) < 216 else bytes(216)+add(name)
+        inode = add(label + struct.pack("<4I2QII", *attrs, len(data), 0) + refs)
         struct.pack_into("<HHI8s", table, index*16, parent, kind, crc32(name), inode)
     root = bytearray(512)
     for group, table in groups.items():
         root[32+group*8:40+group*8] = add(table)
     size = max(size, len(image)+512)
     require(size <= 64*1024*1024, "rebuilt image too large")
-    struct.pack_into("<4sIII", root, 0, b"VFS3", 0, 0, size//512)
+    struct.pack_into("<4sIII", root, 0, b"VFS4", 0, 0, size//512)
     struct.pack_into("<I", root, 4, crc32(root))
     image[:1024] = root*2
     image.extend(bytes(size-len(image)))
-    require(v3(image, 0)[1] == nodes, "rebuilt data mismatch")
+    require(v4(image, 0)[1] == nodes, "rebuilt data mismatch")
     return image
 
 
@@ -172,9 +201,10 @@ def check(path, dest, upgrade=False):
     require(4096 <= size <= 64*1024*1024 and size % 512 == 0, "unsupported disk size")
     image = path.read_bytes()
     headers = (image[:4], image[512:516])
-    parser = v3 if b"VFS3" in headers else v2 if b"VFS2" in headers else v1
+    parser = next((read for magic, read in ((b"VFS4", v4), (b"VFS3", v3), (b"VFS2", v2))
+                   if magic in headers), v1)
     if upgrade:
-        require(parser is v2, "automatic upgrade expects a v2 disk")
+        require(parser in (v2, v3), "automatic upgrade expects a v2 or v3 disk")
     best, failures = None, 0
     for bank in (0, 1):
         try:
@@ -203,8 +233,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("disk", type=Path)
     output = cli.add_mutually_exclusive_group()
-    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new v3 file")
-    output.add_argument("--upgrade", type=Path, help="upgrade a healthy v2 disk into a new v3 file")
+    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new v4 file")
+    output.add_argument("--upgrade", type=Path, help="upgrade a healthy v2 or v3 disk into a new v4 file")
     args = cli.parse_args()
     try:
         sys.exit(check(args.disk, args.copy or args.upgrade, args.upgrade is not None))

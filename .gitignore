@@ -2,8 +2,10 @@
 /vantcore*.Image
 /vantcore.bundle
 /boot.log
+/mqpro.log
 /vantcore.img
 /vantcore-v2.img
 /vantcore-v3.img
+/vantcore-v4.img
 /tests/__pycache__/
 /tools/__pycache__/

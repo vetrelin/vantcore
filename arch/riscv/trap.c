@@ -42,10 +42,35 @@ static void arm_timer(void)
 
 #define PERIOD (TIMEBASE_HZ / 100)
 
+// Sample the RTC before enabling Sv39. Subsequent reads only need rdtime.
+// Zero means this board supplied no wall clock.
+#ifdef GOLDFISH_RTC
+static unsigned long epoch_ns, epoch_ticks;
+#endif
+
+unsigned long long wall_seconds(void)
+{
+#ifdef GOLDFISH_RTC
+    unsigned long now;
+    __asm__ volatile ("rdtime %0" : "=r"(now));
+    unsigned long delta = now-epoch_ticks;
+    return epoch_ns/1000000000UL + delta/TIMEBASE_HZ +
+        (epoch_ns%1000000000UL + delta%TIMEBASE_HZ*1000000000UL/TIMEBASE_HZ)/1000000000UL;
+#else
+    return 0;
+#endif
+}
+
 void timer_start(void)
 {
     unsigned long now;
     __asm__ volatile ("rdtime %0" : "=r"(now));
+#ifdef GOLDFISH_RTC
+    volatile unsigned *rtc = (volatile unsigned *)GOLDFISH_RTC;
+    unsigned low = rtc[0]; // reading LOW latches HIGH
+    epoch_ns = ((unsigned long)rtc[1]<<32) | low;
+    epoch_ticks = now;
+#endif
     deadline = now + PERIOD;
     arm_timer();
     __asm__ volatile ("csrs sie, %0\n csrsi sstatus, 2"

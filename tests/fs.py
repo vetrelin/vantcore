@@ -48,7 +48,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /"):
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.2 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.3 | RV64 | QEMU virt" in log
             yield run
         finally:
             serial.close()
@@ -68,7 +68,7 @@ def fsck(src, *options, succeeds=True):
 
 
 def migrate(tmp):
-    old, new = tmp/"v1.img", tmp/"v3.img"
+    old, new = tmp/"v1.img", tmp/"v4.img"
     content = b"legacy contents\n"*2100
     catalog = bytearray(4096)
     catalog[:4] = b"VFS1"
@@ -176,6 +176,73 @@ def copy_full(tmp):
     fsck(disk)
 
 
+def metadata(tmp):
+    disk, restored = tmp/"meta.img", tmp/"restored.img"
+    create(disk)
+    long = "L"*255
+    target = "x"*255 + "/gone"
+    with boot(disk, 8) as run:
+        assert not run("mkdir home") and not run("chown 1000 50 home")
+        assert "Permission denied" in run("as 7 50 write home/file no")
+        assert not run("as 1000 50 write home/file yes")
+        assert not run("as 1000 50 chmod 640 home/file")
+        assert "Permission denied" in run("as 88 50 chmod 777 home/file")
+        assert "Permission denied" in run("as 88 50 append home/file no")
+        assert not run("ln -s home/file current")
+        assert run("as 88 50 cat current") == "yes\n"
+        assert "Permission denied" in run("as 88 90 cat current")
+        assert "Permission denied" in run("as 88 90 cp current home/bad")
+        assert not run("as 1000 50 cp current home/copied")
+        assert "UID 1000  GID 50" in run("stat home/copied")
+        assert "Already exists" in run("mv current home/copied")
+        assert not run("mv home/file home/new")
+        assert "Not found" in run("cat current")
+        assert not run("rm current") and not run("ln -s new home/current")
+        assert run("cat home/current") == "yes\n"
+        assert not run("ln -s loop loop")
+        assert "Too many symbolic links" in run("cat loop")
+        assert not run("ln -s " + target + " " + long)
+        assert not run("chmod 700 home")
+        assert "Permission denied" in run("as 88 50 cat home/current")
+        assert "Invalid" in run("chmod 888 home")
+        assert "Invalid" in run("chown 4294967296 1 home")
+        info = run("stat home/new")
+        assert "Mode 0640  UID 1000  GID 50" in info
+        assert abs(time.time()-int(info.split("mtime ")[1].split()[0])) < 120, info
+    fsck(disk)
+    fsck(disk, "--copy", restored)
+    for check_disk in (disk, restored):
+        with boot(check_disk) as run:
+            assert run("stat home/new") == info
+            assert run("cat home/current") == "yes\n"
+            assert run("readlink " + long) == target+"\n"
+            assert not run("mv " + long + " short")
+            assert run("readlink short") == target+"\n"
+            assert "Too many symbolic links" in run("cat loop")
+            assert run("id") == "UID 0  GID 0\n"
+        fsck(check_disk)
+
+
+def upgrade_v3(tmp):
+    # v3 used all 256 name bytes and had no owner or timestamp fields.
+    old, new = tmp/"legacy-v3.img", tmp/"new-v4.img"
+    name = b"q"*255
+    node = struct.pack("<256sII248s", name, 5, 0, b"test\n")
+    slots = struct.pack("<HHIII496x", 0, 1, zlib.crc32(name), 2, zlib.crc32(node))
+    root = bytearray(struct.pack("<4sIII16xII472x", b"VFS3", 0, 4, 16, 3, zlib.crc32(slots)))
+    struct.pack_into("<I", root, 4, zlib.crc32(root))
+    original = (root*2 + node + slots).ljust(16*512, b"\0")
+    old.write_bytes(original)
+    fsck(old, "--upgrade", new)
+    assert old.read_bytes() == original
+    with boot(new) as run:
+        assert run("cat " + name.decode()) == "test\n"
+        info = run("stat " + name.decode())
+        assert "Mode 0644  UID 0  GID 0" in info and "mtime unknown" in info
+        assert not run("mv " + name.decode() + " restored")
+    fsck(new)
+
+
 def check(tmp):
     disk = tmp/"test.img"
     create(disk)
@@ -183,7 +250,7 @@ def check(tmp):
     data = "".join(line + "\n" for line in lines)
     with boot(disk, 8) as run:
         assert run("pwd") == "/\n"
-        assert "VantFS v3" in run("df")
+        assert "VantFS v4" in run("df")
         assert not run("touch empty")
         assert not run("cp empty other")
         assert run("cat other") == ""
@@ -245,8 +312,11 @@ def check(tmp):
     with boot(disk, status="Disk: invalid VantFS") as run:
         assert "No filesystem" in run("touch x")
     assert disk.read_bytes() == raw
-    with boot(None, status="Disk: unavailable") as run:
+    with boot(None, 512, status="Disk: unavailable") as run:
         assert "No filesystem" in run("ls")
+        assert "No filesystem" in run("stat /")
+        assert "RAM       512 MiB" in run("fetch")
+        assert "Both tasks exited" in run("demo")
     small = tmp/"small.img"
     subprocess.run([sys.executable, ROOT/"tools/mkfs.py", small, "--sectors", "8"], check=True)
     with boot(small) as run:
@@ -289,6 +359,8 @@ def check(tmp):
         assert not run("write f69 repaired")
     migrate(tmp)
     upgrade(tmp)
+    upgrade_v3(tmp)
+    metadata(tmp)
     print("VantFS tests passed")
 
 

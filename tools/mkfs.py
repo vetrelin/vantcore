@@ -1,4 +1,4 @@
-"""Create a new VantFS v3 volume without opening existing files for writing."""
+"""Create a new VantFS v4 volume without opening existing files for writing."""
 import argparse
 import struct
 import zlib
@@ -6,9 +6,9 @@ import zlib
 
 def format_disk(path, sectors):
     if not 8 <= sectors <= 131072:
-        raise ValueError("VantFS v3 needs 8..131072 sectors")
+        raise ValueError("VantFS v4 needs 8..131072 sectors")
     root = bytearray(512)
-    struct.pack_into("<4sIII", root, 0, b"VFS3", 0, 0, sectors)
+    struct.pack_into("<4sIII", root, 0, b"VFS4", 0, 0, sectors)
     struct.pack_into("<I", root, 4, zlib.crc32(root))
     with open(path, "xb") as disk:
         disk.truncate(sectors * 512)

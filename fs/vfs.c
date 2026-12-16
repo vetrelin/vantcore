@@ -1,70 +1,205 @@
 #include "vfs.h"
+#include "kstring.h"
 #include "trap.h"
 
 static const struct fs_ops *fs;
 static unsigned cwd;
+static struct identity actor;
+
+struct identity vfs_actor(void) { return actor; }
+void vfs_set_actor(struct identity id) { actor = id; }
+
 int vfs_mount(const struct fs_ops *ops)
 {
     fs = ops;
     cwd = 0;
+    actor = (struct identity){0};
     return fs != 0;
 }
 
-// Creation is allowed only at the final component of the path.
-struct initial { const void *data; unsigned size; int stored; struct pending **pending; };
-static int resolve(const char *path, int create, int exclusive, struct initial *init)
+enum { SEARCH = 1, WRITE = 2, READ = 4, MAX_LINKS = 16 };
+
+static int allowed(unsigned n, struct identity who, unsigned mask)
+{
+    if (!who.uid) return 0;
+    struct file_stat st;
+    int rc = fs->stat(n,&st);
+    if (rc < 0) return rc;
+    unsigned shift = who.uid == st.attr.owner.uid ? 6 :
+                     who.gid == st.attr.owner.gid ? 3 : 0;
+    return ((st.attr.mode >> shift) & mask) == mask ? 0 : DENIED;
+}
+
+struct target {
+    unsigned dir;
+    char name[NAME_MAX_V+1];
+    int slash;
+};
+
+static int path_length(const char *s)
+{
+    if (!s || !*s) return BAD_PATH;
+    unsigned len = 0;
+    while (s[len]) {
+        if (len >= PATH_MAX_V-1 || s[len] <= ' ' || s[len] > '~') return BAD_PATH;
+        ++len;
+    }
+    return len;
+}
+
+// Only a missing final component produces a usable creation target.
+// Relative links restart in the link's directory. Keep the unconsumed suffix
+// in a second buffer so link chains never grow the kernel stack.
+static int resolve(const char *path, struct identity who, int follow, struct target *leaf)
 {
     if (!fs) return NO_DISK;
-    if (!path || !*path) return BAD_PATH;
-    unsigned node = *path == '/' ? 0 : cwd;
+    int len = path_length(path);
+    if (len < 0) return len;
+    char work[2][PATH_MAX_V];
+    unsigned node = *path == '/' ? 0 : cwd, links = 0;
     const char *p = path;
     for (;;) {
         while (*p == '/') ++p;
-        if (!*p) return exclusive ? EXISTS : (int)node;
+        if (!*p) return node;
+        int rc = allowed(node,who,SEARCH);
+        if (rc < 0) return rc;
         char name[NAME_MAX_V+1];
-        unsigned len = 0;
+        unsigned count = 0;
         while (*p && *p != '/') {
-            if (len == NAME_MAX_V || *p <= ' ' || *p > '~' || p-path >= PATH_MAX_V)
-                return BAD_PATH;
-            name[len++] = *p++;
+            if (count == NAME_MAX_V) return BAD_PATH;
+            name[count++] = *p++;
         }
-        name[len] = 0;
-        int slash = *p == '/';
+        name[count] = 0;
+        const char *suffix = p;
         while (*p == '/') ++p;
-        if (len == 1 && name[0] == '.') continue;
-        if (len == 2 && name[0] == '.' && name[1] == '.') {
+        if (count == 1 && name[0] == '.') continue;
+        if (count == 2 && name[0] == '.' && name[1] == '.') {
             node = fs->parent(node);
             continue;
         }
         int id = fs->lookup(node,name);
-        if (id == NOT_FOUND && !*p && create) {
-            if (slash && create != DIR_NODE) return NOT_DIR;
-            if (init && init->pending) return fs->begin(init->pending,node,name);
-            if (init) init->stored = 1;
-            return fs->create(node,name,create,init ? init->data : 0,init ? init->size : 0);
+        if (id > 0 && fs->kind(id) == LINK_NODE && (follow || *p)) {
+            if (links == MAX_LINKS) return LINK_LOOP;
+            char *buf = work[links++ & 1];
+            int bytes = fs->read(id,0,buf,PATH_MAX_V-1);
+            if (bytes <= 0) return IO_ERROR;
+            for (; *suffix; ++suffix) {
+                if (bytes == PATH_MAX_V-1) return BAD_PATH;
+                buf[bytes++] = *suffix;
+            }
+            buf[bytes] = 0;
+            if (*buf == '/') node = 0;
+            p = buf;
+            continue;
+        }
+        if (!*p && leaf) {
+            leaf->dir = node;
+            leaf->slash = *suffix == '/';
+            memcpy(leaf->name,name,count+1);
         }
         if (id < 0) return id;
         node = id;
-        if (slash && fs->kind(node) != DIR_NODE) return NOT_DIR;
+        if (*suffix == '/' && fs->kind(node) != DIR_NODE) return NOT_DIR;
     }
 }
 
-int vfs_mkdir(const char *path)
+static int can_insert(struct target *t, unsigned type, struct identity who)
 {
-    int n = resolve(path,DIR_NODE,1,0);
-    return n < 0 ? n : 0;
+    if (!t->name[0]) return NOT_FOUND;
+    if (t->slash && type != DIR_NODE) return NOT_DIR;
+    return allowed(t->dir,who,WRITE | SEARCH);
 }
 
-static int directory(const char *path)
+static int make_node(const char *path, unsigned type, const void *data, unsigned len)
 {
-    int n = resolve(path,0,0,0);
+    struct target t = {0};
+    int n = resolve(path,actor,0,&t);
+    if (n != NOT_FOUND) return n < 0 ? n : EXISTS;
+    int rc = can_insert(&t,type,actor);
+    if (rc < 0) return rc;
+    rc = fs->create(t.dir,t.name,type,data,len,actor);
+    return rc < 0 ? rc : 0;
+}
+
+int vfs_mkdir(const char *path) { return make_node(path,DIR_NODE,0,0); }
+
+int vfs_symlink(const char *target, const char *path)
+{
+    int len = path_length(target);
+    if (len < 0) return len;
+    return make_node(path,LINK_NODE,target,len);
+}
+
+int vfs_readlink(const char *path, char *out)
+{
+    int n = resolve(path,actor,0,0);
     if (n < 0) return n;
-    return fs->kind(n) == DIR_NODE ? n : NOT_DIR;
+    if (fs->kind(n) != LINK_NODE) return NOT_LINK;
+    int len = fs->read(n,0,out,PATH_MAX_V-1);
+    if (len < 0) return len;
+    out[len] = 0;
+    return 0;
+}
+
+int vfs_stat(const char *path, struct file_stat *out)
+{
+    int n = resolve(path,actor,0,0);
+    return n < 0 ? n : fs->stat(n,out);
+}
+
+int vfs_chmod(const char *path, unsigned mode)
+{
+    int n = resolve(path,actor,1,0);
+    if (n < 0) return n;
+    if (!n) return DENIED;
+    struct file_stat st;
+    int rc = fs->stat(n,&st);
+    if (rc < 0) return rc;
+    if (actor.uid && actor.uid != st.attr.owner.uid) return DENIED;
+    st.attr.mode = mode;
+    return fs->setattr(n,&st.attr);
+}
+
+int vfs_chown(const char *path, struct identity owner)
+{
+    if (actor.uid) return DENIED;
+    int n = resolve(path,actor,1,0);
+    if (n < 0) return n;
+    if (!n) return DENIED;
+    struct file_stat st;
+    int rc = fs->stat(n,&st);
+    if (rc < 0) return rc;
+    st.attr.owner = owner;
+    return fs->setattr(n,&st.attr);
+}
+
+int vfs_rename(const char *src, const char *dst)
+{
+    struct target from = {0}, to = {0};
+    int n = resolve(src,actor,0,&from);
+    if (n < 0) return n;
+    if (!from.name[0]) return BAD_PATH;
+    int rc = allowed(from.dir,actor,WRITE | SEARCH);
+    if (rc < 0) return rc;
+    int next = resolve(dst,actor,0,&to);
+    if (next != NOT_FOUND) return next == n ? 0 : next < 0 ? next : EXISTS;
+    rc = can_insert(&to,fs->kind(n),actor);
+    if (rc < 0) return rc;
+    return fs->rename_node(n,to.dir,to.name);
+}
+
+static int directory(const char *path, unsigned access)
+{
+    int n = resolve(path,actor,1,0);
+    if (n < 0) return n;
+    if (fs->kind(n) != DIR_NODE) return NOT_DIR;
+    int rc = allowed(n,actor,access);
+    return rc < 0 ? rc : n;
 }
 
 int vfs_cd(const char *path)
 {
-    int n = directory(path);
+    int n = directory(path,SEARCH);
     if (n < 0) return n;
     cwd = n;
     return 0;
@@ -98,13 +233,14 @@ int vfs_pwd(void)
 
 int vfs_list(const char *path, emit_fn emit)
 {
-    int n = directory(path);
+    int n = directory(path,READ);
     if (n < 0) return n;
     return fs->list(n,emit);
 }
 
 void vfs_init_files(struct files *files)
 {
+    files->actor = actor;
     for (unsigned i = 0; i < 8; ++i) files->slot[i] = (struct file){0};
 }
 
@@ -124,17 +260,26 @@ int vfs_open(struct files *files, const char *path, unsigned flags)
     unsigned i = 0;
     while (i < 8 && active(&files->slot[i])) ++i;
     if (i == 8) return FULL;
-    if (staged) {
-        struct file *f = &files->slot[i];
-        struct initial init = {.pending=&f->pending};
-        int rc = resolve(path,FILE_NODE,1,&init);
+    struct target t = {0};
+    struct identity who = files->actor;
+    int n = resolve(path,who,!(flags & OPEN_EXCL),&t);
+    if (n == NOT_FOUND && (flags & OPEN_CREATE)) {
+        int rc = can_insert(&t,FILE_NODE,who);
         if (rc < 0) return rc;
-        f->writable = 1;
-        return i+3;
-    }
-    int n = resolve(path,flags & OPEN_CREATE ? FILE_NODE : 0,flags & OPEN_EXCL,0);
+        if (staged) {
+            struct file *f = &files->slot[i];
+            rc = fs->begin(&f->pending,t.dir,t.name,who);
+            if (rc < 0) return rc;
+            f->writable = 1;
+            f->node = t.dir;
+            return i+3;
+        }
+        n = fs->create(t.dir,t.name,FILE_NODE,0,0,who);
+    } else if (n >= 0 && (flags & OPEN_EXCL)) return EXISTS;
     if (n < 0) return n;
     if (fs->kind(n) != FILE_NODE) return IS_DIR;
+    int access = allowed(n,who,flags & OPEN_WRITE ? WRITE : READ);
+    if (access < 0) return access;
     if (flags & OPEN_TRUNC) {
         int rc = fs->write(n,0,0,0,1);
         if (rc < 0) return rc;
@@ -163,7 +308,9 @@ int vfs_commit(struct files *files, int fd)
 {
     struct file *f = get(files,fd);
     if (!f || !f->pending) return BAD_FD;
-    int rc = fs->finish(f->pending,1);
+    int rc = allowed(f->node,files->actor,WRITE | SEARCH);
+    if (rc < 0) fs->finish(f->pending,0);
+    else rc = fs->finish(f->pending,1);
     *f = (struct file){0};
     return rc;
 }
@@ -171,7 +318,7 @@ int vfs_commit(struct files *files, int fd)
 int vfs_read(struct files *files, int fd, void *dst, unsigned len)
 {
     struct file *f = get(files,fd);
-    if (!f || f->pending) return BAD_FD;
+    if (!f || f->writable) return BAD_FD;
     int rc = fs->read(f->node,f->offset,dst,len);
     if (rc > 0) f->offset += rc;
     return rc;
@@ -190,22 +337,33 @@ int vfs_write(struct files *files, int fd, const void *src, unsigned len)
 // Shell only: no user file handles are live during removal.
 int vfs_remove(const char *path, int dir)
 {
-    int n = resolve(path,0,0,0);
+    struct target t = {0};
+    int n = resolve(path,actor,0,&t);
     if (n < 0) return n;
     if (!n || (unsigned)n == cwd) return BUSY;
+    if (!t.name[0]) return BAD_PATH;
     if (dir && fs->kind(n) != DIR_NODE) return NOT_DIR;
-    if (!dir && fs->kind(n) != FILE_NODE) return IS_DIR;
+    if (!dir && fs->kind(n) == DIR_NODE) return IS_DIR;
+    int rc = allowed(t.dir,actor,WRITE | SEARCH);
+    if (rc < 0) return rc;
     return fs->remove(n);
 }
 
 int vfs_store(const char *path, const void *data, unsigned len, int append)
 {
-    struct initial init = {.data=data,.size=len};
-    int n = resolve(path,FILE_NODE,0,&init);
+    struct target t = {0};
+    int n = resolve(path,actor,1,&t);
+    if (n == NOT_FOUND) {
+        int rc = can_insert(&t,FILE_NODE,actor);
+        if (rc < 0) return rc;
+        rc = fs->create(t.dir,t.name,FILE_NODE,data,len,actor);
+        return rc < 0 ? rc : (int)len;
+    }
     if (n < 0) return n;
-    if (init.stored) return len;
     if (fs->kind(n) != FILE_NODE) return IS_DIR;
-    int offset = append ? fs->size(n) : 0;
-    if (offset < 0) return offset;
-    return fs->write(n,offset,data,len,!append);
+    int rc = allowed(n,actor,WRITE);
+    if (rc < 0) return rc;
+    struct file_stat st;
+    if (append && (rc = fs->stat(n,&st)) < 0) return rc;
+    return fs->write(n,append ? st.size : 0,data,len,!append);
 }

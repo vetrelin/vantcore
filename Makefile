@@ -25,20 +25,25 @@ PYTHON = C:/msys64/mingw64/bin/python3.exe
 endif
 endif
 
-# Never change a previous image in place. Copy a clean v2 volume on first run.
-vantcore-v3.img:
-ifneq ($(wildcard vantcore-v2.img),)
+# Prefer the newest source. Never overwrite or reformat an old disk.
+vantcore-v4.img:
+ifneq ($(wildcard vantcore-v3.img),)
+	$(PYTHON) tools/fsck.py vantcore-v3.img --upgrade $@
+else ifneq ($(wildcard vantcore-v2.img),)
 	$(PYTHON) tools/fsck.py vantcore-v2.img --upgrade $@
 else
 	$(PYTHON) tools/mkfs.py $@
 endif
 
 QEMU = qemu-system-riscv64 -M virt -m 128M -smp 1 -bios default -nographic
-run: vantcore.elf vantcore-v3.img
-	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v3.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
+run: vantcore.elf vantcore-v4.img
+	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v4.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
 
-.PHONY: test
-test: vantcore.Image mqpro
+.PHONY: check-mqpro test
+check-mqpro: mqpro
+	$(PYTHON) tools/mqpro.py
+
+test: vantcore.Image check-mqpro
 	$(PYTHON) tests/fs.py
 
 .PHONY: test-storage

@@ -57,9 +57,19 @@ static void mount_disk(void)
     step = fail = 0;
 }
 
+static unsigned long long clock_value = 1700000000ULL;
+unsigned long long wall_seconds(void) { return clock_value; }
+
+static int file_size(unsigned n)
+{
+    struct file_stat st;
+    assert(!fs->stat(n,&st));
+    return st.size;
+}
+
 static void verify(unsigned n, const void *data, unsigned len)
 {
-    assert(fs->size(n) == (int)len);
+    assert(file_size(n) == (int)len);
     assert(fs->read(n,0,result,len+1) == (int)len);
     assert(!memcmp(result,data,len));
 }
@@ -68,7 +78,7 @@ static void failures(void)
 {
     unsigned char buf[4096];
     memset(buf,0x55,sizeof buf);
-    int n = fs->create(0,"item",FILE_NODE,"before",6);
+    int n = fs->create(0,"item",FILE_NODE,"before",6,(struct identity){0});
     assert(n == 1);
     memcpy(snapshot,media,BYTES);
     step = 0;
@@ -86,7 +96,7 @@ static void failures(void)
             verify(n,"before",6);
             mount_disk();
             assert(fs->lookup(0,"item") == n);
-            if (fs->size(n) == 6) verify(n,"before",6);
+            if (file_size(n) == 6) verify(n,"before",6);
             else verify(n,buf,sizeof buf);
         }
     }
@@ -103,7 +113,7 @@ static void layouts(void)
     for (unsigned i = 0; i < sizeof limits/sizeof limits[0]; ++i) {
         unsigned end = limits[i];
         for (unsigned j = 0; j < end+PAGE_SIZE; ++j) model[j] = (j*23+17)%251;
-        int n = fs->create(0,"prefix",FILE_NODE,NULL,0);
+        int n = fs->create(0,"prefix",FILE_NODE,NULL,0,(struct identity){0});
         assert(n == 1);
         for (unsigned j = 0; j < end; j += PAGE_SIZE) {
             unsigned len = end-j > PAGE_SIZE ? PAGE_SIZE : end-j;
@@ -159,7 +169,7 @@ static int copy_data(unsigned length)
 static void staged_copy(void)
 {
     unsigned len = 17*1024+53;
-    int n = fs->create(0,"src",FILE_NODE,"source",6);
+    int n = fs->create(0,"src",FILE_NODE,"source",6,(struct identity){0});
     assert(n == 1);
     struct fs_info before, after;
     fs->info(&before);
@@ -179,7 +189,7 @@ static void staged_copy(void)
     assert(fd >= 3 && other >= 3);
     assert(vfs_write(&files,other,model,1024) == 1024);
     assert(vfs_commit(&files,fd) == 0 && vfs_commit(&files,other) == EXISTS);
-    assert(fs->size(2) == 0 && !fs->remove(2));
+    assert(file_size(2) == 0 && !fs->remove(2));
     fs->info(&before);
     memcpy(snapshot,media,BYTES);
     step = 0;
@@ -219,9 +229,12 @@ static void density(void)
     char name[16];
     for (int i = 0; i < 1920; ++i) {
         snprintf(name,sizeof name,"item%d",i);
-        assert(fs->create(0,name,FILE_NODE,"hello\n",6) == i+1);
+        assert(fs->create(0,name,FILE_NODE,"hello\n",6,(struct identity){0}) == i+1);
     }
-    assert(fs->create(0,"extra",FILE_NODE,NULL,0) == FULL);
+    assert(fs->create(0,"extra",FILE_NODE,NULL,0,(struct identity){0}) == FULL);
+    assert(!vfs_rename("item33","moved"));
+    assert(fs->lookup(0,"item33") == NOT_FOUND && fs->lookup(0,"moved") == 34);
+    assert(!vfs_rename("moved","item33"));
     fs->info(&s);
     assert(s.available == BLOCKS-2-60-1920 && pages == 10);
     mount_disk();
@@ -240,7 +253,7 @@ static void density(void)
 static void boundaries(void)
 {
     unsigned len = 2*1024*1024 + 4096;
-    unsigned n = fs->create(0,"large",FILE_NODE,NULL,0);
+    unsigned n = fs->create(0,"large",FILE_NODE,NULL,0,(struct identity){0});
     assert(n == 1);
     for (unsigned i = 0; i < len; ++i) model[i] = (i*37+i/97)%251;
     for (unsigned i = 0; i < len; i += PAGE_SIZE)
@@ -281,7 +294,7 @@ static void workload(void)
         char name[16];
         snprintf(name,sizeof name,"data%u",k);
         if (!ids[k]) {
-            int n = fs->create(0,name,FILE_NODE,NULL,0);
+            int n = fs->create(0,name,FILE_NODE,NULL,0,(struct identity){0});
             assert(n > 0);
             ids[k] = n;
             sizes[k] = 0;
@@ -316,6 +329,130 @@ static void workload(void)
     printf("3000 mixed operations passed, all blocks reclaimed\n");
 }
 
+static void permissions(void)
+{
+    struct identity admin = {0}, alice = {42,7}, bob = {43,7}, eve = {44,8};
+    struct file_stat st;
+    struct files files;
+    assert(!vfs_mkdir("home"));
+    assert(!vfs_chown("home",alice));
+    vfs_set_actor(alice);
+    assert(vfs_store("home/n","hello",5,0) == 5);
+    assert(!vfs_stat("home/n",&st) && st.attr.owner.uid == 42 && st.attr.owner.gid == 7);
+    assert(st.attr.mode == 0644 && st.attr.mtime == clock_value);
+    ++clock_value;
+    assert(!vfs_chmod("home/n",0640));
+    assert(!vfs_stat("home/n",&st) && st.attr.ctime == clock_value);
+    assert(st.attr.mtime == clock_value-1);
+    assert(!vfs_symlink("../home/n","home/ref"));
+    assert(vfs_symlink("home","alias") == DENIED);
+    vfs_set_actor(bob);
+    assert(vfs_chown("home/n",bob) == DENIED && vfs_chmod("home/n",0777) == DENIED);
+    assert(vfs_store("home/ref","x",1,1) == DENIED);
+    assert(vfs_remove("home/ref",0) == DENIED);
+    vfs_init_files(&files);
+    vfs_set_actor(eve);
+    int fd = vfs_open(&files,"home/ref",0);
+    assert(fd >= 3 && vfs_read(&files,fd,result,5) == 5 && !memcmp(result,"hello",5));
+    assert(!vfs_close(&files,fd));
+    vfs_init_files(&files);
+    assert(vfs_open(&files,"home/ref",0) == DENIED);
+    vfs_set_actor(alice);
+    assert(!vfs_chmod("home",0700));
+    vfs_set_actor(bob);
+    assert(vfs_stat("home/n",&st) == DENIED);
+    assert(vfs_cd("home") == DENIED);
+    vfs_set_actor(alice);
+    assert(!vfs_chmod("home",0770));
+    vfs_set_actor(bob);
+    vfs_init_files(&files);
+    fd = vfs_open(&files,"home/out",STAGED);
+    assert(fd >= 3 && vfs_write(&files,fd,model,1024) == 1024);
+    vfs_set_actor(alice);
+    assert(!vfs_chmod("home",0700));
+    assert(vfs_commit(&files,fd) == DENIED);
+    assert(vfs_stat("home/out",&st) == NOT_FOUND);
+    assert(!vfs_rename("home/n","home/m"));
+    assert(vfs_store("home/m","!",1,1) == 1);
+    assert(!vfs_stat("home/m",&st) && st.attr.mtime == clock_value);
+    vfs_set_actor(admin);
+    mount_disk();
+    assert(!vfs_stat("home/m",&st) && st.attr.mode == 0640 && st.attr.owner.uid == 42);
+    assert(!vfs_remove("home/ref",0) && !vfs_remove("home/m",0) && !vfs_remove("home",1));
+    puts("owner, group, other, traversal, descriptor identity and timestamps passed");
+}
+
+static void rename_failures(void)
+{
+    assert(!vfs_mkdir("a") && !vfs_mkdir("b"));
+    assert(vfs_store("a/file",model,1024,0) == 1024);
+    assert(!vfs_chmod("a/file",0600));
+    assert(!vfs_chown("a/file",(struct identity){99,66}));
+    char path[258] = "b/";
+    memset(path+2,'y',255);
+    path[257] = 0;
+    struct file_stat orig, after;
+    assert(!vfs_stat("a/file",&orig));
+    memcpy(snapshot,media,BYTES);
+    step = 0;
+    assert(!vfs_rename("a/file",path));
+    int events = step;
+    assert(events == 6);
+    int cuts[] = {0, 7, 173, 511, 512};
+    for (int i = 1; i <= events; ++i) {
+        for (unsigned j = 0; j < sizeof cuts/sizeof cuts[0]; ++j) {
+            memcpy(media,snapshot,BYTES);
+            mount_disk();
+            fail = i;
+            torn = cuts[j];
+            assert(vfs_rename("a/file",path) == IO_ERROR);
+            mount_disk();
+            int a = vfs_stat("a/file",&after), b = vfs_stat(path,&after);
+            assert((a == 0 && b == NOT_FOUND) || (a == NOT_FOUND && b == 0));
+            assert(orig.id == after.id && after.attr.mode == 0600);
+            assert(after.attr.owner.uid == 99 && after.attr.owner.gid == 66);
+            verify(after.id,model,1024);
+        }
+    }
+    memcpy(media,snapshot,BYTES);
+    mount_disk();
+    assert(!vfs_rename("a/file",path));
+    assert(!vfs_rename(path,"b/short"));
+    assert(!vfs_remove("b/short",0) && !vfs_remove("a",1) && !vfs_remove("b",1));
+    struct fs_info info;
+    fs->info(&info);
+    assert(info.available == BLOCKS-2);
+    printf("%d interrupted renames passed\n",events*5);
+}
+
+static void links(void)
+{
+    assert(!vfs_mkdir("a") && !vfs_mkdir("a/b"));
+    assert(vfs_rename("a","a/b/child") == BAD_PATH);
+    assert(!vfs_symlink("a/b","b"));
+    assert(!vfs_symlink("..","b/up"));
+    assert(vfs_store("b/up/hello","hey",3,0) == 3);
+    assert(!vfs_symlink("/a/hello","absolute"));
+    assert(!vfs_symlink("gone","dangling"));
+    assert(!vfs_symlink("loop","loop"));
+    assert(!vfs_symlink("two","one") && !vfs_symlink("one","two"));
+    struct files files;
+    vfs_init_files(&files);
+    mount_disk();
+    int fd = vfs_open(&files,"absolute",0);
+    assert(fd >= 3 && vfs_read(&files,fd,result,3) == 3 && !memcmp(result,"hey",3));
+    assert(!vfs_close(&files,fd));
+    assert(vfs_open(&files,"dangling",0) == NOT_FOUND);
+    assert(vfs_open(&files,"dangling",STAGED) == EXISTS);
+    assert(vfs_open(&files,"loop",0) == LINK_LOOP && vfs_open(&files,"two",0) == LINK_LOOP);
+    assert(vfs_rename("a/hello","absolute") == EXISTS);
+    assert(!vfs_remove("one",0) && !vfs_remove("two",0) && !vfs_remove("loop",0));
+    assert(!vfs_remove("dangling",0) && !vfs_remove("absolute",0));
+    assert(!vfs_remove("b/up",0) && !vfs_remove("b",0));
+    assert(!vfs_remove("a/b",1) && !vfs_remove("a/hello",0) && !vfs_remove("a",1));
+    puts("relative, absolute, missing and cyclic links passed");
+}
+
 static void fragmentation(void)
 {
     // Fill with small files. After removing alternate files there is enough
@@ -324,7 +461,7 @@ static void fragmentation(void)
     for (;;) {
         char name[16];
         snprintf(name,sizeof name,"f%u",n);
-        int rc = fs->create(0,name,FILE_NODE,model,4096);
+        int rc = fs->create(0,name,FILE_NODE,model,4096,(struct identity){0});
         if (rc == FULL) break;
         assert(rc == (int)++n);
     }
@@ -350,6 +487,9 @@ int main(int argc, char **argv)
     layouts();
     staged_copy();
     density();
+    permissions();
+    rename_failures();
+    links();
     boundaries();
     workload();
     fragmentation();

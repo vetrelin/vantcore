@@ -3,26 +3,39 @@
 
 #define PATH_MAX_V 1024
 #define NAME_MAX_V 255
-enum { FILE_NODE = 1, DIR_NODE = 2 };
+enum { FILE_NODE = 1, DIR_NODE = 2, LINK_NODE = 3 };
 #include "syscall.h"
+struct identity { unsigned uid, gid; };
+struct attributes {
+    struct identity owner;
+    unsigned mode, reserved;
+    unsigned long long mtime, ctime;
+};
+struct file_stat {
+    unsigned id, type, size;
+    struct attributes attr;
+};
 struct pending;
 struct file {
     unsigned node, offset, writable;
     struct pending *pending;
 };
-struct files { struct file slot[8]; };
+struct files { struct file slot[8]; struct identity actor; };
 typedef void (*emit_fn)(const char *, int);
 struct fs_info { unsigned sectors, available, nodes, limit, generation, degraded; };
 struct fs_ops {
     void (*info)(struct fs_info *out);
     int (*lookup)(unsigned parent, const char *name);
-    int (*create)(unsigned parent, const char *name, unsigned type, const void *src, unsigned len);
+    int (*create)(unsigned parent, const char *name, unsigned type, const void *src, unsigned len,
+                  struct identity owner);
     // Staged creations stay unnamed on disk until finish(..., 1).
-    int (*begin)(struct pending **out, unsigned parent, const char *name);
+    int (*begin)(struct pending **out, unsigned parent, const char *name, struct identity owner);
     int (*append)(struct pending *p, const void *src, unsigned len);
     int (*finish)(struct pending *p, int commit);
     int (*remove)(unsigned node);
-    int (*size)(unsigned node);
+    int (*stat)(unsigned node, struct file_stat *out);
+    int (*setattr)(unsigned node, const struct attributes *attr);
+    int (*rename_node)(unsigned node, unsigned dir, const char *name);
     int (*kind)(unsigned node);
     unsigned (*parent)(unsigned node);
     int (*name)(unsigned node, char *out);
@@ -32,6 +45,14 @@ struct fs_ops {
 };
 const struct fs_ops *vantfs_mount(const struct block *disk);
 int vfs_mount(const struct fs_ops *ops);
+struct identity vfs_actor(void);
+void vfs_set_actor(struct identity actor);
+int vfs_stat(const char *path, struct file_stat *out);
+int vfs_chmod(const char *path, unsigned mode);
+int vfs_chown(const char *path, struct identity owner);
+int vfs_rename(const char *src, const char *dst);
+int vfs_symlink(const char *target, const char *path);
+int vfs_readlink(const char *path, char *out);
 int vfs_mkdir(const char *path);
 int vfs_remove(const char *path, int directory);
 int vfs_cd(const char *path);
