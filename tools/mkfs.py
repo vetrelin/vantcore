@@ -4,12 +4,17 @@ import struct
 import zlib
 
 
-def format_disk(path, sectors):
+def empty_root(sectors):
     if not 8 <= sectors <= 2097152:
         raise ValueError("VantFS v5 needs 8..2097152 sectors")
     root = bytearray(512)
     struct.pack_into("<4sIII", root, 0, b"VFS5", 0, 0, sectors)
     struct.pack_into("<I", root, 4, zlib.crc32(root))
+    return root
+
+
+def format_disk(path, sectors):
+    root = empty_root(sectors)
     with open(path, "xb") as disk:
         disk.truncate(sectors * 512)
         disk.write(root * 2)

@@ -12,5 +12,5 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, root/"tools/mkfs.py", disk], check=True)
     subprocess.run([os.environ.get("HOSTCC", "gcc"), "-std=c11", "-O2",
                     "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-Iinclude", "tests/storage.c",
-                    "fs/vantfs.c", "fs/vfs.c", "lib/string.c", "-o", exe], cwd=root, check=True)
+                    "fs/vantfs.c", "fs/vfs.c", "fs/partition.c", "lib/string.c", "-o", exe], cwd=root, check=True)
     subprocess.run([exe, disk], check=True)

@@ -17,7 +17,7 @@ struct file_stat {
 };
 struct pending;
 struct file {
-    unsigned node, offset, writable;
+    unsigned node, offset, writable, volume;
     struct pending *pending;
 };
 struct files { struct file slot[8]; struct identity actor; };
@@ -50,7 +50,16 @@ struct cache_stats {
 struct cache_stats vantfs_cache_stats(void);
 void vantfs_cache_clear(int enabled);
 const struct fs_ops *vantfs_mount(const struct block *disk);
+enum { MAX_VOLUMES = 4 };
+const struct fs_ops *vantfs_attach(unsigned index, const struct block *dev,
+                                   unsigned long start, unsigned long length);
+void vantfs_select(unsigned index);
+void vantfs_unmount_all(void);
 int vfs_mount(const struct fs_ops *ops);
+int vfs_mount_disk(const struct block *dev);
+int vfs_add_partition(const struct block *dev, unsigned slot, unsigned long start,
+                      unsigned long length);
+void vfs_mounts(void);
 struct identity vfs_actor(void);
 void vfs_set_actor(struct identity actor);
 int vfs_stat(const char *path, struct file_stat *out);

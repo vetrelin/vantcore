@@ -125,6 +125,13 @@ static int command(char *line)
 {
     char *cmd = token(&line);
     char *path = token(&line);
+    if (equal(cmd,"mounts")) {
+        if (*path) return BAD_PATH;
+        struct fs_info info;
+        int rc = vfs_info(&info);
+        if (!rc) vfs_mounts();
+        return rc;
+    }
     if (equal(cmd,"cache")) return *line ? BAD_PATH : cache_command(path);
     if (equal(cmd,"bench")) return *line || !*path ? BAD_PATH : benchmark(path);
     if (equal(cmd,"id")) {
@@ -240,11 +247,11 @@ int vfs_command(char *line)
         "Not a directory", "Is a directory", "Already exists", "No space",
         "Disk I/O error", "Bad descriptor", "Directory busy or not empty",
         "Filesystem is read-only", "Permission denied", "Too many symbolic links",
-        "Not a symbolic link"
+        "Not a symbolic link", "Cross-volume move"
     };
     int rc = line[0] == 'a' && line[1] == 's' && line[2] == ' ' ? run_as(line+3) : command(line);
     if (rc == UNKNOWN_COMMAND) return 0;
-    if (rc < NOT_LINK) rc = IO_ERROR;
+    if (rc < CROSS_VOLUME) rc = IO_ERROR;
     if (rc < 0) { print(errors[-rc]); print("\n"); }
     return 1;
 }

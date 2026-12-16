@@ -3,7 +3,56 @@
 #include "trap.h"
 
 static const struct fs_ops *fs;
-static unsigned cwd;
+static unsigned cwd, cwd_volume, selected, mounted;
+static char labels[MAX_VOLUMES][5];
+
+static void select_volume(unsigned index)
+{
+    selected = index;
+    vantfs_select(index);
+}
+
+static int mount_point(const char *name)
+{
+    for (unsigned i = 1; i < mounted; ++i) {
+        unsigned j = 0;
+        while (labels[i][j] && labels[i][j] == name[j]) ++j;
+        if (!labels[i][j] && !name[j]) return i;
+    }
+    return 0;
+}
+
+void vfs_mounts(void)
+{
+    for (unsigned i = 0; i < mounted; ++i) {
+        print(labels[i][0] ? labels[i] : "raw");
+        print(" /");
+        if (i) print(labels[i]);
+        print("\n");
+    }
+}
+
+// Boot only. Preserve existing root entries instead of hiding them.
+int vfs_add_partition(const struct block *dev, unsigned slot, unsigned long start,
+                      unsigned long length)
+{
+    if (mounted == MAX_VOLUMES || !slot || slot > 128) return 0;
+    char *label = labels[mounted];
+    *label++ = 'p';
+    if (slot >= 100) *label++ = '1';
+    if (slot >= 10) *label++ = '0'+slot/10%10;
+    *label++ = '0'+slot%10;
+    *label = 0;
+    select_volume(0);
+    if (mounted && fs->lookup(0,labels[mounted]) != NOT_FOUND) return 0;
+    const struct fs_ops *ops = vantfs_attach(mounted,dev,start,length);
+    select_volume(0);
+    if (!ops) return 0;
+    ++mounted;
+    fs = ops;
+    return 1;
+}
+
 static struct identity actor;
 
 struct identity vfs_actor(void) { return actor; }
@@ -12,7 +61,10 @@ void vfs_set_actor(struct identity id) { actor = id; }
 int vfs_mount(const struct fs_ops *ops)
 {
     fs = ops;
-    cwd = 0;
+    cwd = cwd_volume = 0;
+    mounted = !!ops;
+    labels[0][0] = 0;
+    select_volume(0);
     actor = (struct identity){0};
     return fs != 0;
 }
@@ -57,6 +109,7 @@ static int resolve(const char *path, struct identity who, int follow, struct tar
     if (len < 0) return len;
     char work[2][PATH_MAX_V];
     unsigned node = *path == '/' ? 0 : cwd, links = 0;
+    select_volume(*path == '/' ? 0 : cwd_volume);
     const char *p = path;
     for (;;) {
         while (*p == '/') ++p;
@@ -74,8 +127,16 @@ static int resolve(const char *path, struct identity who, int follow, struct tar
         while (*p == '/') ++p;
         if (count == 1 && name[0] == '.') continue;
         if (count == 2 && name[0] == '.' && name[1] == '.') {
-            node = fs->parent(node);
+            if (!node && selected) select_volume(0);
+            else node = fs->parent(node);
             continue;
+        }
+        if (!node && !selected && mounted > 1) {
+            int index = mount_point(name);
+            if (index) {
+                select_volume(index);
+                continue;
+            }
         }
         int id = fs->lookup(node,name);
         if (id > 0 && fs->kind(id) == LINK_NODE && (follow || *p)) {
@@ -88,7 +149,7 @@ static int resolve(const char *path, struct identity who, int follow, struct tar
                 buf[bytes++] = *suffix;
             }
             buf[bytes] = 0;
-            if (*buf == '/') node = 0;
+            if (*buf == '/') { node = 0; select_volume(0); }
             p = buf;
             continue;
         }
@@ -181,7 +242,9 @@ int vfs_rename(const char *src, const char *dst)
     if (!from.name[0]) return BAD_PATH;
     int rc = allowed(from.dir,actor,WRITE | SEARCH);
     if (rc < 0) return rc;
+    unsigned source = selected;
     int next = resolve(dst,actor,0,&to);
+    if ((next >= 0 || next == NOT_FOUND) && selected != source) return CROSS_VOLUME;
     if (next != NOT_FOUND) return next == n ? 0 : next < 0 ? next : EXISTS;
     rc = can_insert(&to,fs->kind(n),actor);
     if (rc < 0) return rc;
@@ -202,12 +265,14 @@ int vfs_cd(const char *path)
     int n = directory(path,SEARCH);
     if (n < 0) return n;
     cwd = n;
+    cwd_volume = selected;
     return 0;
 }
 
 int vfs_info(struct fs_info *out)
 {
     if (!fs) return NO_DISK;
+    select_volume(cwd_volume);
     fs->info(out);
     return 0;
 }
@@ -215,12 +280,16 @@ int vfs_info(struct fs_info *out)
 int vfs_pwd(void)
 {
     if (!fs) return NO_DISK;
+    select_volume(cwd_volume);
     unsigned chain[64], depth = 0;
     for (unsigned n = cwd; n; n = fs->parent(n)) {
         if (depth == 64) return BAD_PATH;
         chain[depth++] = n;
     }
-    if (!depth) print("/");
+    if (cwd_volume) {
+        print("/");
+        print(labels[cwd_volume]);
+    } else if (!depth) print("/");
     while (depth) {
         print("/");
         char name[NAME_MAX_V+1];
@@ -235,7 +304,10 @@ int vfs_list(const char *path, emit_fn emit)
 {
     int n = directory(path,READ);
     if (n < 0) return n;
-    return fs->list(n,emit);
+    int rc = fs->list(n,emit);
+    if (!rc && !n && !selected)
+        for (unsigned i = 1; i < mounted; ++i) emit(labels[i],DIR_NODE);
+    return rc;
 }
 
 void vfs_init_files(struct files *files)
@@ -249,6 +321,7 @@ static int active(struct file *f) { return f->node || f->pending; }
 static struct file *get(struct files *files, int fd)
 {
     if (fd < 3 || fd >= 11 || !active(&files->slot[fd-3])) return 0;
+    select_volume(files->slot[fd-3].volume);
     return &files->slot[fd-3];
 }
 
@@ -270,6 +343,7 @@ int vfs_open(struct files *files, const char *path, unsigned flags)
             struct file *f = &files->slot[i];
             rc = fs->begin(&f->pending,t.dir,t.name,who);
             if (rc < 0) return rc;
+            f->volume = selected;
             f->writable = 1;
             f->node = t.dir;
             return i+3;
@@ -284,7 +358,7 @@ int vfs_open(struct files *files, const char *path, unsigned flags)
         int rc = fs->write(n,0,0,0,1);
         if (rc < 0) return rc;
     }
-    files->slot[i] = (struct file){.node=n,.writable=flags & OPEN_WRITE};
+    files->slot[i] = (struct file){.node=n,.volume=selected,.writable=flags & OPEN_WRITE};
     return i+3;
 }
 
@@ -340,7 +414,7 @@ int vfs_remove(const char *path, int dir)
     struct target t = {0};
     int n = resolve(path,actor,0,&t);
     if (n < 0) return n;
-    if (!n || (unsigned)n == cwd) return BUSY;
+    if (!n || (selected == cwd_volume && (unsigned)n == cwd)) return BUSY;
     if (!t.name[0]) return BAD_PATH;
     if (dir && fs->kind(n) != DIR_NODE) return NOT_DIR;
     if (!dir && fs->kind(n) == DIR_NODE) return IS_DIR;

@@ -78,7 +78,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.5 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.6 | RV64 | QEMU virt" in log
             yield run
         finally:
             vm.kill()
@@ -385,6 +385,7 @@ def check(tmp):
     with boot(disk, 8) as run:
         assert run("pwd") == "/\n"
         assert "VantFS v5" in run("df")
+        assert run("mounts") == "raw /\n"
         assert not run("touch empty")
         assert not run("cp empty other")
         assert run("cat other") == ""

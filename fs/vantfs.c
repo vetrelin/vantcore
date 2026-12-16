@@ -28,47 +28,74 @@ _Static_assert(sizeof(struct root) == SECTOR && sizeof(struct group) == SECTOR &
                sizeof(struct inode) == SECTOR && sizeof(struct index) == SECTOR,
                "VantFS sector layout");
 
-static const struct block *disk;
-static struct root root;
-static struct group *cache[(GROUPS+7)/8];
-static unsigned char *map[MAPS];
-static unsigned high, bank, available, count, cursor, readonly;
-static int device_error;
 
 // A single optional page accelerates large directories. Links use node
 // numbers, so neither the cache layout nor the on-disk slots need pointers.
 enum { BUCKETS = 128, INDEX_THRESHOLD = 64 };
 struct directory_index { unsigned short head[BUCKETS], next[1920]; };
 _Static_assert(sizeof(struct directory_index) == PAGE_SIZE, "directory index");
-static struct directory_index *names;
-static unsigned short *chains[(LIMIT-1920+2047)/2048];
+
+// Clean sectors only. Mount validation must always observe the device.
+enum { PER_PAGE = PAGE_SIZE / SECTOR, CACHE_PAGES = 4, LINES = CACHE_PAGES * PER_PAGE };
+_Static_assert(LINES <= 32, "clock bitmap");
+
+struct volume {
+    unsigned long start, length;
+    const struct block *disk;
+    struct root root;
+    struct group *cache[(GROUPS+7)/8];
+    unsigned char *map[MAPS];
+    unsigned high, bank, available, count, cursor, readonly;
+    int device_error;
+    struct directory_index *names;
+    unsigned short *chains[(LIMIT-1920+2047)/2048];
+    unsigned char *buffers[CACHE_PAGES];
+    struct ref tags[LINES];
+    struct cache_stats stats;
+    unsigned hand, recent;
+};
+_Static_assert(sizeof(struct volume) <= PAGE_SIZE, "volume state");
+
+// Filesystem operations are serialized on the single hart. VFS selects the
+// context at path resolution and again on every descriptor operation.
+static struct volume primary, *vol = &primary;
+static struct volume *volumes[MAX_VOLUMES] = {&primary};
+
+void vantfs_select(unsigned index)
+{
+    vol = volumes[index];
+}
+
+static int read_sector(unsigned sector, void *data)
+{
+    return sector < vol->length && vol->disk->read(vol->start+sector,data);
+}
+
+static int write_sector(unsigned sector, const void *data)
+{
+    return sector < vol->length && vol->disk->write(vol->start+sector,data);
+}
 
 static unsigned short *chain(unsigned n)
 {
-    if (n <= 1920) return &names->next[n-1];
+    if (n <= 1920) return &vol->names->next[n-1];
     unsigned i = n-1921;
-    return &chains[i/2048][i%2048];
+    return &vol->chains[i/2048][i%2048];
 }
 
 static void drop_index(void)
 {
-    if (names) page_free(names);
-    names = 0;
-    for (unsigned i = 0; i < sizeof chains/sizeof chains[0]; ++i) {
-        if (chains[i]) page_free(chains[i]);
-        chains[i] = 0;
+    if (vol->names) page_free(vol->names);
+    vol->names = 0;
+    for (unsigned i = 0; i < sizeof vol->chains/sizeof vol->chains[0]; ++i) {
+        if (vol->chains[i]) page_free(vol->chains[i]);
+        vol->chains[i] = 0;
     }
 }
 
 static unsigned crc32(const void *src, unsigned len)
 {
-    const unsigned char *p = src;
-    unsigned c = ~0u;
-    while (len--) {
-        c ^= *p++;
-        for (int i = 0; i < 8; ++i) c = (c >> 1) ^ (0xedb88320u & -(c & 1));
-    }
-    return ~c;
+    return crc32_update(0,src,len);
 }
 
 static unsigned hash(const char *s)
@@ -86,7 +113,7 @@ static int equal(const char *a, const char *b)
 
 static struct group *group(unsigned i)
 {
-    return cache[i/8] ? &cache[i/8][i%8] : 0;
+    return vol->cache[i/8] ? &vol->cache[i/8][i%8] : 0;
 }
 
 static struct slot *slot(unsigned n)
@@ -106,90 +133,82 @@ static unsigned parent(unsigned n) { return n ? slot(n)->parent : 0; }
 
 static int mark(unsigned b, int take)
 {
-    if (b < 2 || b >= root.sectors) return 0;
-    if (!map[b/MAP_BITS]) {
-        if (!take || !(map[b/MAP_BITS] = page_alloc())) { device_error = 1; return 0; }
+    if (b < 2 || b >= vol->root.sectors) return 0;
+    if (!vol->map[b/MAP_BITS]) {
+        if (!take || !(vol->map[b/MAP_BITS] = page_alloc())) { vol->device_error = 1; return 0; }
     }
-    unsigned char *p = &map[b/MAP_BITS][b%MAP_BITS/8];
+    unsigned char *p = &vol->map[b/MAP_BITS][b%MAP_BITS/8];
     unsigned mask = 1u << (b%8);
     if (!!(*p & mask) == take) return 0;
     *p ^= mask;
-    if (take) --available;
-    else ++available;
+    if (take) --vol->available;
+    else ++vol->available;
     return 1;
 }
 
-// Clean sectors only. Mount validation must always observe the device.
-enum { PER_PAGE = PAGE_SIZE / SECTOR, CACHE_PAGES = 4, LINES = CACHE_PAGES * PER_PAGE };
-static unsigned char *buffers[CACHE_PAGES];
-static struct ref tags[LINES];
-static struct cache_stats stats;
-static unsigned hand, recent;
-_Static_assert(LINES <= 32, "clock bitmap");
-
-struct cache_stats vantfs_cache_stats(void) { return stats; }
+struct cache_stats vantfs_cache_stats(void) { return vol->stats; }
 
 static void release_buffers(void)
 {
-    while (stats.pages) page_free(buffers[--stats.pages]);
-    memset(tags,0,sizeof tags);
-    hand = recent = 0;
+    while (vol->stats.pages) page_free(vol->buffers[--vol->stats.pages]);
+    memset(vol->tags,0,sizeof vol->tags);
+    vol->hand = vol->recent = 0;
 }
 
 void vantfs_cache_clear(int enabled)
 {
     release_buffers();
-    stats = (struct cache_stats){.enabled = enabled};
+    vol->stats = (struct cache_stats){.enabled = enabled};
 }
 
 static void *sector_buffer(unsigned i)
 {
-    return buffers[i/PER_PAGE] + (i%PER_PAGE)*SECTOR;
+    return vol->buffers[i/PER_PAGE] + (i%PER_PAGE)*SECTOR;
 }
 
 static void remember(struct ref r, const void *data)
 {
-    unsigned n = stats.pages * PER_PAGE;
+    unsigned n = vol->stats.pages * PER_PAGE;
     unsigned i = 0;
-    while (i < n && tags[i].block) ++i;
-    if (i == n && stats.pages < CACHE_PAGES && free_pages() > 16) {
+    while (i < n && vol->tags[i].block) ++i;
+    if (i == n && vol->stats.pages < CACHE_PAGES && free_pages() > 16) {
         void *p = page_alloc();
         if (p) {
-            buffers[stats.pages++] = p;
+            vol->buffers[vol->stats.pages++] = p;
             n += PER_PAGE;
         }
     }
     if (!n) return;
     if (i == n) {
         // Clock gives recently reused sectors a second chance.
-        while (recent & (1u << hand)) {
-            recent &= ~(1u << hand);
-            hand = (hand+1)%n;
+        while (vol->recent & (1u << vol->hand)) {
+            vol->recent &= ~(1u << vol->hand);
+            vol->hand = (vol->hand+1)%n;
         }
-        i = hand;
-        hand = (hand+1)%n;
-        ++stats.evictions;
+        i = vol->hand;
+        vol->hand = (vol->hand+1)%n;
+        ++vol->stats.evictions;
     }
     memcpy(sector_buffer(i),data,SECTOR);
-    tags[i] = r;
-    recent &= ~(1u << i);
+    vol->tags[i] = r;
+    vol->recent &= ~(1u << i);
 }
 
 static int load(struct ref r, void *data)
 {
-    if (r.block < 2 || r.block >= root.sectors) return 0;
-    for (unsigned i = 0; i < stats.pages*PER_PAGE; ++i) {
-        if (tags[i].block != r.block) continue;
-        if (tags[i].crc != r.crc) return 0;
+    if (r.block < 2 || r.block >= vol->root.sectors) return 0;
+    for (unsigned i = 0; i < vol->stats.pages*PER_PAGE; ++i) {
+        if (vol->tags[i].block != r.block) continue;
+        if (vol->tags[i].crc != r.crc) return 0;
         memcpy(data,sector_buffer(i),SECTOR);
-        recent |= 1u << i;
-        ++stats.hits;
+        vol->recent |= 1u << i;
+        ++vol->stats.hits;
         return 1;
     }
-    ++stats.misses;
-    if (!disk->read(r.block,data)) { device_error = 1; return 0; }
+    ++vol->stats.misses;
+    if (!read_sector(r.block,data)) { vol->device_error = 1; return 0; }
     if (r.crc != crc32(data,SECTOR)) return 0;
-    if (stats.enabled) remember(r,data);
+    if (vol->stats.enabled) remember(r,data);
     return 1;
 }
 
@@ -204,35 +223,35 @@ static void link_name(unsigned n)
     unsigned b = bucket(s->parent,s->hash);
     if (n > 1920) {
         unsigned i = (n-1921)/2048;
-        if (!chains[i] && !(chains[i] = page_alloc())) { drop_index(); return; }
+        if (!vol->chains[i] && !(vol->chains[i] = page_alloc())) { drop_index(); return; }
     }
-    *chain(n) = names->head[b];
-    names->head[b] = n;
+    *chain(n) = vol->names->head[b];
+    vol->names->head[b] = n;
 }
 
 // During mount, only nodes through end have been checked. A missing
 // optional index leaves find_before on the linear scan.
 static void added(unsigned n, unsigned end)
 {
-    if (n > high) high = n;
-    ++count;
-    if (names) link_name(n);
-    else if (count == INDEX_THRESHOLD && (names = page_alloc())) {
-        for (unsigned j = 1; names && j <= end; ++j)
+    if (n > vol->high) vol->high = n;
+    ++vol->count;
+    if (vol->names) link_name(n);
+    else if (vol->count == INDEX_THRESHOLD && (vol->names = page_alloc())) {
+        for (unsigned j = 1; vol->names && j <= end; ++j)
             if (kind(j)) link_name(j);
     }
 }
 
 static void removed(unsigned n)
 {
-    --count;
-    if (!names) return;
-    if (count < INDEX_THRESHOLD/2) {
+    --vol->count;
+    if (!vol->names) return;
+    if (vol->count < INDEX_THRESHOLD/2) {
         drop_index();
         return;
     }
     struct slot *s = slot(n);
-    unsigned short *p = &names->head[bucket(s->parent,s->hash)];
+    unsigned short *p = &vol->names->head[bucket(s->parent,s->hash)];
     while (*p && *p != n) p = chain(*p);
     if (*p) *p = *chain(n);
 }
@@ -256,8 +275,8 @@ static int find_before(unsigned dir, const char *name, unsigned end)
 {
     unsigned key = hash(name);
     struct inode node;
-    unsigned first = names ? names->head[bucket(dir,key)] : 1;
-    for (unsigned n = first; n && n < end; n = names ? *chain(n) : n+1) {
+    unsigned first = vol->names ? vol->names->head[bucket(dir,key)] : 1;
+    for (unsigned n = first; n && n < end; n = vol->names ? *chain(n) : n+1) {
         struct slot *s = slot(n);
         if (!s || !s->type || s->parent != dir || s->hash != key) continue;
         char candidate[256];
@@ -269,7 +288,7 @@ static int find_before(unsigned dir, const char *name, unsigned end)
 
 static int lookup(unsigned dir, const char *name)
 {
-    return find_before(dir,name,high+1);
+    return find_before(dir,name,vol->high+1);
 }
 
 static int name(unsigned n, char *out)
@@ -298,7 +317,7 @@ static int stat_node(unsigned n, struct file_stat *out)
 static int list(unsigned dir, emit_fn emit)
 {
     char buf[256];
-    for (unsigned n = 1; n <= high; ++n) {
+    for (unsigned n = 1; n <= vol->high; ++n) {
         if (!kind(n) || parent(n) != dir) continue;
         if (name(n,buf) < 0) return IO_ERROR;
         emit(buf,kind(n));
@@ -357,21 +376,21 @@ static int valid_name(const char *s)
 static void reset(void)
 {
     drop_index();
-    high = 0;
+    vol->high = 0;
     for (unsigned i = 0; i < (GROUPS+7)/8; ++i) {
-        if (cache[i]) page_free(cache[i]);
-        cache[i] = 0;
+        if (vol->cache[i]) page_free(vol->cache[i]);
+        vol->cache[i] = 0;
     }
     for (unsigned i = 0; i < MAPS; ++i) {
-        if (map[i]) page_free(map[i]);
-        map[i] = 0;
+        if (vol->map[i]) page_free(vol->map[i]);
+        vol->map[i] = 0;
     }
 }
 
 static int prepare(unsigned i)
 {
-    if (!cache[i/8]) cache[i/8] = page_alloc();
-    return cache[i/8] != 0;
+    if (!vol->cache[i/8]) vol->cache[i/8] = page_alloc();
+    return vol->cache[i/8] != 0;
 }
 
 static void trim_cache(unsigned i)
@@ -379,8 +398,8 @@ static void trim_cache(unsigned i)
     unsigned first = i/8*8;
     for (unsigned j = first*SLOTS+1; j <= (first+8)*SLOTS; ++j)
         if (kind(j)) return;
-    if (cache[i/8]) page_free(cache[i/8]);
-    cache[i/8] = 0;
+    if (vol->cache[i/8]) page_free(vol->cache[i/8]);
+    vol->cache[i/8] = 0;
 }
 
 static int read_file(unsigned n, unsigned off, void *dst, unsigned len);
@@ -397,12 +416,12 @@ static int valid_link(unsigned n, unsigned len)
 
 static int validate(void)
 {
-    count = 0;
-    available = root.sectors - 2;
-    cursor = 2;
-    if (!(map[0] = page_alloc())) { device_error = 1; return 0; }
+    vol->count = 0;
+    vol->available = vol->root.sectors - 2;
+    vol->cursor = 2;
+    if (!(vol->map[0] = page_alloc())) { vol->device_error = 1; return 0; }
     for (unsigned i = 0; i < ROOTS; ++i) {
-        struct ref r = root.group[i];
+        struct ref r = vol->root.group[i];
         if (!r.block && !r.crc) continue;
         struct index index;
         unsigned base = i, length = 1;
@@ -414,7 +433,7 @@ static int validate(void)
         for (unsigned j = 0; j < length; ++j) {
             struct ref item = length == 1 ? r : index.child[j];
             if (!item.block && !item.crc) continue;
-            if (!prepare(base+j)) { device_error = 1; return 0; }
+            if (!prepare(base+j)) { vol->device_error = 1; return 0; }
             if (!mark(item.block,1) || !load(item,group(base+j))) return 0;
         }
     }
@@ -451,19 +470,19 @@ struct transaction { unsigned used, added[18], retired[18]; };
 
 static int stage(struct transaction *tx, struct ref *r, const void *data)
 {
-    if (!available || tx->used == 18) return FULL;
-    while (!mark(cursor,1)) {
-        if (!map[cursor/MAP_BITS]) return FULL;
-        if (++cursor == root.sectors) cursor = 2;
+    if (!vol->available || tx->used == 18) return FULL;
+    while (!mark(vol->cursor,1)) {
+        if (!vol->map[vol->cursor/MAP_BITS]) return FULL;
+        if (++vol->cursor == vol->root.sectors) vol->cursor = 2;
     }
-    tx->added[tx->used] = cursor;
+    tx->added[tx->used] = vol->cursor;
     tx->retired[tx->used++] = r->block;
-    r->block = cursor;
+    r->block = vol->cursor;
     r->crc = crc32(data,SECTOR);
     // A failed device write can also modify part of a recycled sector.
-    for (unsigned i = 0; i < stats.pages*PER_PAGE; ++i)
-        if (tags[i].block == cursor) tags[i].block = 0;
-    return disk->write(cursor,data) ? 0 : IO_ERROR;
+    for (unsigned i = 0; i < vol->stats.pages*PER_PAGE; ++i)
+        if (vol->tags[i].block == vol->cursor) vol->tags[i].block = 0;
+    return write_sector(vol->cursor,data) ? 0 : IO_ERROR;
 }
 
 static int cancel(struct transaction *tx, int error)
@@ -496,7 +515,7 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
     memcpy(&next,group(i),SECTOR);
     next.item[(n-1)%SLOTS] = value;
     struct root header;
-    memcpy(&header,&root,SECTOR);
+    memcpy(&header,&vol->root,SECTOR);
     // The first 1024 nodes keep the one-level fast path.
     struct index index = {0};
     unsigned k = i < DIRECT ? i : DIRECT+(i-DIRECT)/FAN;
@@ -523,28 +542,28 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
         }
     }
     // Leave room for an unlink, including a possible second level.
-    unsigned reserve = high > DIRECT*SLOTS || i >= DIRECT ? 2 : 1;
-    if (!rc && value.type && available + !!root.group[k].block < reserve)
+    unsigned reserve = vol->high > DIRECT*SLOTS || i >= DIRECT ? 2 : 1;
+    if (!rc && value.type && vol->available + !!vol->root.group[k].block < reserve)
         return cancel(tx,FULL);
-    if (rc < 0 || !disk->flush()) return cancel(tx,rc < 0 ? rc : IO_ERROR);
+    if (rc < 0 || !vol->disk->flush()) return cancel(tx,rc < 0 ? rc : IO_ERROR);
     ++header.generation;
     header.crc = checksum(&header);
-    if (!disk->write(bank^1,&header) || !disk->flush()) {
+    if (!write_sector(vol->bank^1,&header) || !vol->disk->flush()) {
         // The commit may have reached disk. Quarantine both versions until reboot.
-        readonly = 1;
+        vol->readonly = 1;
         return IO_ERROR;
     }
-    bank ^= 1;
+    vol->bank ^= 1;
     int existed = kind(n);
     int moved = existed && value.type &&
         (slot(n)->parent != value.parent || slot(n)->hash != value.hash);
     if (!value.type || moved) removed(n);
-    memcpy(&root,&header,SECTOR);
+    memcpy(&vol->root,&header,SECTOR);
     *slot(n) = value;
     if (!existed || moved) added(n,LIMIT);
     if (retired_index) mark(retired_index,0);
     if (empty) {
-        while (high && !kind(high)) --high;
+        while (vol->high && !kind(vol->high)) --vol->high;
         mark(empty,0);
         trim_cache(i);
     }
@@ -676,7 +695,7 @@ static int update(unsigned n, struct slot s, struct inode *node, unsigned off,
 
 static int write_file(unsigned n, unsigned off, const void *data, unsigned len, int truncate)
 {
-    if (readonly) return READ_ONLY;
+    if (vol->readonly) return READ_ONLY;
     struct inode node, old;
     if (!load(slot(n)->inode,&node)) return IO_ERROR;
     if (truncate) {
@@ -687,13 +706,13 @@ static int write_file(unsigned n, unsigned off, const void *data, unsigned len, 
     node.attr.mtime = node.attr.ctime = wall_seconds();
     int rc = update(n,*slot(n),&node,off,data,len,0);
     if (rc < 0) return rc;
-    if (truncate && !tree(&old,0)) readonly = 1;
+    if (truncate && !tree(&old,0)) vol->readonly = 1;
     return len;
 }
 
 static int setattr(unsigned n, const struct attributes *attr)
 {
-    if (readonly) return READ_ONLY;
+    if (vol->readonly) return READ_ONLY;
     if (!n || attr->mode > 0777) return BAD_PATH;
     struct inode node;
     if (!load(slot(n)->inode,&node)) return IO_ERROR;
@@ -705,7 +724,7 @@ static int setattr(unsigned n, const struct attributes *attr)
 
 static int rename_node(unsigned n, unsigned dir, const char *label)
 {
-    if (readonly) return READ_ONLY;
+    if (vol->readonly) return READ_ONLY;
     if (!n || kind(dir) != DIR_NODE) return BAD_PATH;
     for (unsigned p = dir; p; p = parent(p)) if (p == n) return BAD_PATH;
     int other = lookup(dir,label);
@@ -722,7 +741,7 @@ static int rename_node(unsigned n, unsigned dir, const char *label)
 static int insert(unsigned dir, const char *label, unsigned type, struct inode *node,
                   const void *data, unsigned len, struct identity owner)
 {
-    if (readonly) return READ_ONLY;
+    if (vol->readonly) return READ_ONLY;
     unsigned n = 1;
     while (n <= LIMIT && kind(n)) ++n;
     if (n > LIMIT || !prepare((n-1)/SLOTS)) return FULL;
@@ -755,8 +774,8 @@ _Static_assert(sizeof(struct pending) <= PAGE_SIZE, "pending inode");
 
 static int begin(struct pending **out, unsigned dir, const char *name, struct identity owner)
 {
-    if (readonly) return READ_ONLY;
-    if (count == LIMIT) return FULL;
+    if (vol->readonly) return READ_ONLY;
+    if (vol->count == LIMIT) return FULL;
     struct pending *p = page_alloc();
     if (!p) return FULL;
     // page_alloc returns zeroed storage.
@@ -770,7 +789,7 @@ static int begin(struct pending **out, unsigned dir, const char *name, struct id
 
 static int append(struct pending *p, const void *src, unsigned len)
 {
-    if (readonly) return READ_ONLY;
+    if (vol->readonly) return READ_ONLY;
     if (p->error) return p->error;
     struct inode next;
     memcpy(&next,&p->node,SECTOR);
@@ -798,8 +817,8 @@ static int finish(struct pending *p, int commit)
     }
     // A failed root write or final flush is ambiguous. Keep the disk
     // read-only and let remount decide which sectors are safe to reuse.
-    if ((!commit || rc) && !readonly && !tree(&p->node,0)) {
-        readonly = 1;
+    if ((!commit || rc) && !vol->readonly && !tree(&p->node,0)) {
+        vol->readonly = 1;
         rc = IO_ERROR;
     }
     page_free(p);
@@ -808,8 +827,8 @@ static int finish(struct pending *p, int commit)
 
 static int remove_node(unsigned n)
 {
-    if (readonly) return READ_ONLY;
-    for (unsigned i = 1; i <= high; ++i)
+    if (vol->readonly) return READ_ONLY;
+    for (unsigned i = 1; i <= vol->high; ++i)
         if (kind(i) && parent(i) == n) return BUSY;
     struct inode old;
     unsigned block = slot(n)->inode.block;
@@ -820,14 +839,15 @@ static int remove_node(unsigned n)
     if (rc < 0) return rc;
     mark(block,0);
     if (old.long_name.block) mark(old.long_name.block,0);
-    if (!tree(&old,0)) readonly = 1;
-    if (!count) release_buffers();
+    if (!tree(&old,0)) vol->readonly = 1;
+    if (!vol->count) release_buffers();
     return 0;
 }
 
 static void info(struct fs_info *s)
 {
-    *s = (struct fs_info){root.sectors,available,count,LIMIT,root.generation,readonly};
+    *s = (struct fs_info){vol->root.sectors,vol->available,vol->count,LIMIT,
+                          vol->root.generation,vol->readonly};
 }
 
 static const struct fs_ops ops = {
@@ -837,33 +857,73 @@ static const struct fs_ops ops = {
     .parent=parent, .name=name, .list=list, .read=read_file, .write=write_file
 };
 
-const struct fs_ops *vantfs_mount(const struct block *dev)
+static const struct fs_ops *mount_range(const struct block *dev, unsigned long start,
+                                        unsigned long length)
 {
     vantfs_cache_clear(0);
     reset();
-    disk = dev;
-    if (dev->sectors < 8 || dev->sectors > MAP_BITS*MAPS) return 0;
+    vol->disk = dev;
+    vol->start = start;
+    vol->length = length;
+    if (length < 8 || length > MAP_BITS*MAPS) return 0;
     struct root h[2];
     int ok[2];
     for (unsigned i = 0; i < 2; ++i) {
-        if (!disk->read(i,&h[i])) return 0;
-        ok[i] = h[i].magic == MAGIC && h[i].sectors == dev->sectors &&
+        if (!read_sector(i,&h[i])) return 0;
+        ok[i] = h[i].magic == MAGIC && h[i].sectors == length &&
                 h[i].crc == checksum(&h[i]) && !(h[i].reserved[0] | h[i].reserved[1] |
                 h[i].reserved[2] | h[i].reserved[3]);
     }
-    bank = ok[1] && (!ok[0] || (int)(h[1].generation-h[0].generation) > 0);
-    device_error = 0;
-    readonly = !ok[bank^1];
-    for (unsigned i = 0; i < 2 && ok[bank]; ++i) {
-        memcpy(&root,&h[bank],SECTOR);
+    vol->bank = ok[1] && (!ok[0] || (int)(h[1].generation-h[0].generation) > 0);
+    vol->device_error = 0;
+    vol->readonly = !ok[vol->bank^1];
+    for (unsigned i = 0; i < 2 && ok[vol->bank]; ++i) {
+        memcpy(&vol->root,&h[vol->bank],SECTOR);
         if (validate()) {
             vantfs_cache_clear(1);
             return &ops;
         }
         reset();
-        if (device_error) break;
-        bank ^= 1;
-        readonly = 1;
+        if (vol->device_error) break;
+        vol->bank ^= 1;
+        vol->readonly = 1;
     }
     return 0;
+}
+
+void vantfs_unmount_all(void)
+{
+    for (unsigned i = 0; i < MAX_VOLUMES; ++i) {
+        if (!volumes[i]) continue;
+        vantfs_select(i);
+        vantfs_cache_clear(0);
+        reset();
+        if (i) {
+            page_free(volumes[i]);
+            volumes[i] = 0;
+        }
+    }
+    vol = &primary;
+}
+
+const struct fs_ops *vantfs_attach(unsigned index, const struct block *dev,
+                                   unsigned long start, unsigned long length)
+{
+    if (index >= MAX_VOLUMES || start >= dev->sectors || length > dev->sectors-start)
+        return 0;
+    if (index && (volumes[index] || !(volumes[index] = page_alloc()))) return 0;
+    vantfs_select(index);
+    const struct fs_ops *result = mount_range(dev,start,length);
+    if (!result && index) {
+        page_free(volumes[index]);
+        volumes[index] = 0;
+        vol = &primary;
+    }
+    return result;
+}
+
+const struct fs_ops *vantfs_mount(const struct block *dev)
+{
+    vantfs_unmount_all();
+    return vantfs_attach(0,dev,0,dev->sectors);
 }

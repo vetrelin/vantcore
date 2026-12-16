@@ -32,11 +32,13 @@ Wait for `vantcore>`, then try `fetch` and `df`. Press Ctrl+A, then X to quit. T
 ```sh
 make test
 make test-storage
+make test-partitions
 make check-mqpro
 ```
 
 - [Integration tests](tests/fs.py) boot QEMU with temporary images and check persistence, migration, and recovery. The `test` target also runs the MQ-Pro build check.
 - [Storage tests](tests/storage.c) run the filesystem driver on the host with a simulated block device. They exercise interrupted writes, cache behavior, and allocation under load.
+- [Partition tests](tests/partitions.py) run on disposable MBR and GPT disks in QEMU. They cover volume isolation, cross-volume copies, and malformed tables.
 - [MQ-Pro checks](tools/mqpro.py) compare the ELF and Image files. A physical boot requires a separate [hardware test](boards/mqpro/README.md).
 
 </details>

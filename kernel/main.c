@@ -56,7 +56,7 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     print("U-mode: OK\n");
     const struct block *disk = board_disk();
     if (!disk) print("Disk: unavailable\n");
-    else if (!vfs_mount(vantfs_mount(disk))) print("Disk: invalid VantFS\n");
+    else if (!vfs_mount_disk(disk)) print("Disk: invalid VantFS\n");
     else {
         struct fs_info info;
         vfs_info(&info);

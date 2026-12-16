@@ -1,4 +1,4 @@
-# Vantcore from first boot to 0.6.5
+# Vantcore from first boot to 0.6.6
 
 | Milestone | What changed | Scope and limitations |
 | --- | --- | --- |
@@ -14,5 +14,6 @@
 | 0.6.3.1 | [DTB parsing](../kernel/hardware.c), model, ISA, hart count, and counter frequency | UART and VirtIO addresses are set at build time |
 | 0.6.4 | [VantFS v5](vantfs.md), on-demand bitmaps and indexes, and up to 58,368 nodes | Volumes up to 1 GiB and files up to 62 MiB |
 | 0.6.5 | [Read cache](../fs/vantfs.c), [diagnostics](../kernel/files.c), and [cache benchmarks](../tests/fs.py) | Up to 16 KiB of buffers, synchronous writes, and the same v5 disk format |
+| 0.6.6 | [MBR and GPT scanning](../fs/partition.c), [mount points](../fs/vfs.c), per-volume caches, and [cross-volume tests](../tests/partitions.py) | One disk, up to four mounted VantFS volumes, no live remounts |
 
 [Test conditions and resource usage](../README.md#memory-and-system-load) · [Roadmap](roadmap.md)

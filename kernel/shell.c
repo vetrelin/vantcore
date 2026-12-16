@@ -51,7 +51,8 @@ void shell(unsigned long hart)
                 "as uid gid cmd    Test one file command (except cd)\n"
                 "cache [on|off|clear]   Read cache statistics or reset\n"
                 "bench path   Read first 64 KiB 16 times\n"
-                "df     Filesystem usage\n"
+                "mounts List mounted volumes\n"
+                "df     Current volume usage\n"
                 "demo   Run two user tasks\nfetch  System information\n"
                 "clear  Clear screen\nhelp   List commands\n");
             else if (equal(line, "clear")) print("\033[2J\033[H");
