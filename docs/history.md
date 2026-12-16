@@ -1,18 +1,18 @@
-# Vantcore от первой загрузки до 0.6.5
+# Vantcore from first boot to 0.6.5
 
-| Этап | Что появилось | Граница реализации |
+| Milestone | What changed | Scope and limitations |
 | --- | --- | --- |
-| Первая загрузка | [Старт RV64](../arch/riscv/start.S), стек, очистка BSS, передача управления из OpenSBI, [UART](../boards/virt/console.c) и проверка баннера | QEMU virt, один аппаратный поток |
-| 0.2 | [Исключения и таймер](../arch/riscv/trap.c), продолжение после тестовой точки останова и ожидание прерываний | Целевая частота 100 Гц |
-| 0.3-dev | [Сборка MQ-Pro](../boards/mqpro/README.md), загрузка ELF и Image, [оболочка](../kernel/shell.c), [fetch](../kernel/fetch.c) и запуск из Windows | Для MQ-Pro проверены только файлы сборки |
-| 0.4-dev и 0.4 | [Физические страницы](../kernel/memory.c), учёт памяти, [Sv39](../arch/riscv/sv39.c) и проверка двух отображений одной страницы | Один непрерывный участок памяти, общая таблица страниц |
-| 0.5 | [Вытеснение задач](../kernel/tasks.c), переход в U-mode, системные вызовы и остановка задачи при ошибке доступа | Две встроенные задачи с отдельными стеками |
-| 0.6 | [VirtIO Block](../boards/virt/disk.c), [VFS](../fs/vfs.c), VantFS, каталоги, дескрипторы, копирование и сохранение файлов между запусками | Один корневой том |
-| 0.6.1 | VantFS v2, контрольные суммы, [восстановление](../tools/fsck.py), [имитация отказов](../tests/storage.c) и лицензия BSD-2-Clause | Восстановление зависит от целостности сохранившихся блоков |
-| 0.6.2 | VantFS v3, данные коротких файлов в узле, [публикация копии](../user/demo.c) после успешного завершения | Копирование в свободное имя |
-| 0.6.3 | VantFS v4, UID, GID, права, время, символические ссылки, атомарное перемещение и [проверка MQ-Pro](../tools/mqpro.py) | Проверка прав через оболочку, полноценного входа пользователей пока нет |
-| 0.6.3.1 | [Разбор DTB](../kernel/hardware.c), модель, ISA, число потоков, частота счётчика | Адреса UART и VirtIO заданы при сборке |
-| 0.6.4 | [VantFS v5](vantfs.md), карты и индексы по мере заполнения, до 58 368 узлов | Том до 1 ГиБ, файл до 62 МиБ |
-| 0.6.5 | [Кэш чтения](../fs/vantfs.c), [диагностика](../kernel/files.c), [сравнение режимов](../tests/fs.py) | До 16 КиБ буферов, запись синхронная, формат v5 сохранён |
+| First boot | [RV64 startup](../arch/riscv/start.S), stack setup, BSS clearing, handoff from OpenSBI, [UART](../boards/virt/console.c), and a boot banner check | QEMU virt, one hart |
+| 0.2 | [Exceptions and timer](../arch/riscv/trap.c), resuming after a test breakpoint, and waiting for interrupts | Target frequency of 100 Hz |
+| 0.3-dev | [MQ-Pro build](../boards/mqpro/README.md), ELF and Image boot paths, [interactive shell](../kernel/shell.c), [fetch](../kernel/fetch.c), and a Windows launcher | Only the build artifacts were checked for the MQ-Pro |
+| 0.4-dev and 0.4 | [Physical pages](../kernel/memory.c), memory accounting, [Sv39](../arch/riscv/sv39.c), and a test mapping one page at two addresses | One contiguous memory region and a shared page table |
+| 0.5 | [Task preemption](../kernel/tasks.c), U-mode execution, system calls, and stopping a task on an access fault | Two built-in tasks with separate stacks |
+| 0.6 | [VirtIO Block](../boards/virt/disk.c), [VFS](../fs/vfs.c), VantFS, directories, file descriptors, copying, and persistent files across boots | One root volume |
+| 0.6.1 | VantFS v2, checksums, [recovery](../tools/fsck.py), [fault injection](../tests/storage.c), and the BSD-2-Clause license | Recovery depends on the integrity of the remaining blocks |
+| 0.6.2 | VantFS v3, inline storage for small files, and [making a copy visible](../user/demo.c) only after successful completion | The destination name must be unused |
+| 0.6.3 | VantFS v4, UID, GID, permissions, timestamps, symbolic links, atomic moves, and [MQ-Pro checks](../tools/mqpro.py) | The shell can test permissions. User login is still pending |
+| 0.6.3.1 | [DTB parsing](../kernel/hardware.c), model, ISA, hart count, and counter frequency | UART and VirtIO addresses are set at build time |
+| 0.6.4 | [VantFS v5](vantfs.md), on-demand bitmaps and indexes, and up to 58,368 nodes | Volumes up to 1 GiB and files up to 62 MiB |
+| 0.6.5 | [Read cache](../fs/vantfs.c), [diagnostics](../kernel/files.c), and [cache benchmarks](../tests/fs.py) | Up to 16 KiB of buffers, synchronous writes, and the same v5 disk format |
 
-[Условия проверок и ресурсы](../README.md#память-и-нагрузка) · [Дальнейшие этапы](roadmap.md)
+[Test conditions and resource usage](../README.md#memory-and-system-load) · [Roadmap](roadmap.md)

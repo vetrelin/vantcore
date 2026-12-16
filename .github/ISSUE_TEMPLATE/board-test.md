@@ -1,28 +1,28 @@
 ---
-name: Запуск Vantcore на плате
-about: Поделиться результатом успешной загрузки или сообщить о проблеме на физической плате
-title: "[Плата] "
+name: Vantcore board test
+about: Report a successful boot or a problem on a physical board
+title: "[Board] "
 ---
 
-<!-- В заголовке укажите модель платы и результат, например «MangoPi MQ-Pro — появилось приглашение консоли». -->
+<!-- Include the board model and outcome in the title, e.g. "MangoPi MQ-Pro — reached the shell prompt". -->
 
-### Плата и сборка
+### Board and build
 
-- Модель и ревизия платы, процессор, объём ОЗУ
-- Версия Vantcore или хеш коммита, цель сборки
-- Загрузчик и его версия, способ запуска ядра
+- Board model and revision, processor, and RAM size
+- Vantcore version or commit hash and build target
+- Bootloader name and version, and how you started the kernel
 
-### Результат
+### Result
 
-Появилось ли приглашение `vantcore>`? Если да, какие команды вы проверили и что они вывели? Если загрузка остановилась, укажите последнее сообщение или отметьте, что вывода не было.
+Did you see the `vantcore>` prompt? If so, which commands did you try and what did they print? If boot stopped, include the last message you saw or mention that there was no output.
 
-### Как повторить запуск
+### Steps to reproduce
 
-Укажите команды сборки и загрузки или ссылку на инструкцию. Если вы меняли исходники, настройки или дерево устройств, опишите изменения.
+Include the build and boot commands or link to the instructions you followed. Describe any changes to the source code, configuration, or device tree.
 
-### Журнал UART, если доступен
+### UART log, if available
 
-<!-- Перед публикацией удалите из журнала серийные номера, личные данные и секреты. -->
+<!-- Remove serial numbers, personal information, and secrets from the log before posting. -->
 
 ```text
 

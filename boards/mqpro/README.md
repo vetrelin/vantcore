@@ -1,30 +1,30 @@
-# Первый запуск Vantcore на MangoPi MQ-Pro
+# First boot of Vantcore on the MangoPi MQ-Pro
 
-Экспериментальный порт для Allwinner D1. Проверка на физической плате ещё нужна.
+This experimental port targets the Allwinner D1. It still needs testing on a physical board.
 
-## Подготовка
+## Preparation
 
-В корне проекта выполните `mingw32-make check-mqpro` в Windows или `make check-mqpro` в Linux. Файл `vantcore-mqpro.Image` содержит заголовок [RISC-V Image](https://docs.kernel.org/arch/riscv/boot-image-header.html) и ядро. Его нужно скопировать как обычный файл на доступный U-Boot раздел. Запись поверх всей карты уничтожит существующую разметку.
+From the project root, run `mingw32-make check-mqpro` on Windows or `make check-mqpro` on Linux. The `vantcore-mqpro.Image` file contains the [RISC-V Image header](https://docs.kernel.org/arch/riscv/boot-image-header.html) and the kernel. Copy it as a regular file to a partition that U-Boot can read. Writing it over the entire card will destroy the existing partition layout.
 
-Нужна уже загружающаяся плата с OpenSBI, U-Boot в S-mode, командой [booti](https://docs.u-boot.org/en/latest/usage/cmd/booti.html) и работающей консолью UART0. Ядро использует текущие настройки порта. Понадобится DTB именно от MQ-Pro из рабочей системы. HDMI пока не используется.
+Start with a board that already boots with OpenSBI and U-Boot in S-mode, supports the [booti](https://docs.u-boot.org/en/latest/usage/cmd/booti.html) command, and has a working UART0 console. The kernel uses the existing port settings. Use a DTB for the MQ-Pro from a working system. The kernel does not use HDMI yet.
 
-## Консоль с компьютера
+## Serial console on the host
 
-Сначала проверьте ревизию платы и [схему разъёма](https://mangopi.org/_media/mq-pro-sch-v12.pdf). Для UART0 нужен переходник USB–UART с логическими уровнями **3,3 В**. При отключённом питании соедините контакты по [распиновке MQ-Pro](https://nerves-system-mangopi-mq-pro.hexdocs.pm/readme.html).
+First, check the board revision and the [connector schematic](https://mangopi.org/_media/mq-pro-sch-v12.pdf). UART0 requires a USB-to-UART adapter with **3.3 V** logic levels. With power disconnected, wire the pins according to the [MQ-Pro pinout](https://nerves-system-mangopi-mq-pro.hexdocs.pm/readme.html).
 
-| MQ-Pro, физический контакт | Переходник |
+| MQ-Pro physical pin | Adapter |
 | --- | --- |
 | 8, TX0 | RX |
 | 10, RX0 | TX |
 | 9, GND | GND |
 
-Провод питания VCC переходника оставьте свободным. Плату запитайте отдельно через штатный разъём. Не используйте уровни 5 В или RS-232. Откройте COM-порт переходника в последовательном терминале, для начала выберите 115200 бит/с, 8N1, без управления потоком. Скорость должна совпадать с настройками U-Boot. В Windows список портов показывает команда PowerShell `[System.IO.Ports.SerialPort]::GetPortNames()`.
+Leave the adapter's VCC wire disconnected. Power the board separately through its normal power connector. Do not use 5 V or RS-232 signal levels. Open the adapter's COM port in a serial terminal. Start with 115200 bit/s, 8N1, and no flow control. The baud rate must match U-Boot. On Windows, run `[System.IO.Ports.SerialPort]::GetPortNames()` in PowerShell to list the ports.
 
-Первую проверку проведите на запасной карте с загружающейся системой. До запуска своего ядра убедитесь, что видите журнал OpenSBI и можете прервать автозагрузку U-Boot. Для этой проверки не требуется изменять сохранённые переменные или прошивать плату.
+For the first test, use a spare card with a bootable system. Before starting your own kernel, make sure you can see the OpenSBI log and interrupt U-Boot's automatic boot sequence. This test requires no changes to saved variables or board firmware.
 
-## Пробная загрузка
+## Trial boot
 
-Прервите автозагрузку в консоли U-Boot и проверьте окружение.
+Interrupt autoboot at the U-Boot console and check the environment.
 
 ```text
 version
@@ -35,7 +35,7 @@ mmc list
 ls mmc 0:1 /
 ```
 
-Пример ниже предполагает, что карта видна как `mmc 0:1` и оба файла лежат в корне раздела. Замените номер устройства, раздел и пути по фактическому выводу. Адреса kernel_addr_r и fdt_addr_r должны быть заданы, указывать на свободные непересекающиеся области RAM, а DTB должен находиться вне диапазона ядра 0x40200000–0x4020cd5f. При несовпадении карты памяти или ошибке любой команды остановитесь.
+The example below assumes the card appears as `mmc 0:1` and both files are in the partition's root directory. Adjust the device number, partition, and paths to match the output. Both `kernel_addr_r` and `fdt_addr_r` must be set and point to free, non-overlapping RAM regions. Keep the DTB outside the kernel range of 0x40200000–0x4020ceaf for this build. Stop if the memory map differs or any command fails.
 
 ```text
 load mmc 0:1 ${kernel_addr_r} /vantcore-mqpro.Image
@@ -43,28 +43,28 @@ load mmc 0:1 ${fdt_addr_r} /sun20i-d1-mangopi-mq-pro.dtb
 booti ${kernel_addr_r} - ${fdt_addr_r}
 ```
 
-U-Boot должен разместить ядро на 2 МиБ выше начала RAM (0x40000000). Ядро ожидает номер потока 0 в a0 и указатель на DTB в a1. Для таймера используется частота из DTB с резервным значением 24 МГц, для UART0 — адрес 0x02500000 и шаг регистров 4 байта.
+U-Boot should place the kernel 2 MiB above the start of RAM (0x40000000). The kernel expects hart ID 0 in `a0` and a pointer to the DTB in `a1`. The timer uses the frequency from the DTB with a 24 MHz fallback. UART0 uses address 0x02500000 with a register stride of 4 bytes.
 
-Успешный запуск начинается со строки `Vantcore 0.6.5 | RV64 | MangoPi MQ-Pro`. Примерно через секунду после `Breakpoint resumed` ожидаются `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable` и `vantcore>`. Драйвер microSD ядра ещё не реализован. U-Boot читает карту только на этапе загрузки. Команды выше не меняют сохранённое окружение U-Boot.
+A successful boot starts with `Vantcore 0.6.5 | RV64 | MangoPi MQ-Pro`. About a second after `Breakpoint resumed`, expect `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable`, and `vantcore>`. The kernel has no microSD driver yet. U-Boot reads the card only during boot. The commands above leave the saved U-Boot environment unchanged.
 
-## Первая проверка на плате
+## First checks on the board
 
-Сохраните журнал UART с момента включения. После появления приглашения выполните по очереди `fetch`, `demo`, `fetch` и `df`. Сверьте объём памяти с вашей платой и проверьте, что `Ticks` растёт. После `Both tasks exited` число страниц в `In use` должно вернуться к исходному значению. Для этой сборки ответ `No filesystem mounted` на `df` ожидаем. Для возврата к обычной системе перезагрузите плату.
+Capture the UART log from power-on. When the prompt appears, run `fetch`, `demo`, `fetch`, and `df` in that order. Check that the reported memory matches your board and that `Ticks` increases. After `Both tasks exited`, the `In use` page count should return to its initial value. For this build, `df` should report `No filesystem mounted`. Reboot the board to return to the usual system.
 
-| Последняя строка или событие | Что проверить дальше |
+| Last line or event | What to check next |
 | --- | --- |
-| Нет даже сообщений U-Boot | Подключение UART, скорость и загрузку с рабочей карты |
-| U-Boot передал управление, баннера ядра нет | Имя Image, адреса загрузки и сохранение настроек UART0 |
-| `Breakpoint resumed` | Доступность таймера SBI и прерываний |
-| `Timer: 100 ticks` | Путь к DTB, карту RAM и зарезервированные области |
-| `Physical pages: OK` | Переход на Sv39 и отображение UART |
-| `Sv39: translation OK` | Переключение задач и выход из U-mode |
-| `Fatal trap` | Сохраните значения `scause` и `sepc` вместе с ELF этой сборки |
+| No output, even from U-Boot | Check the UART wiring, baud rate, and boot process with a known working card |
+| U-Boot handed over control but no kernel banner appeared | Check the Image filename, load addresses, and whether the UART0 settings were preserved |
+| `Breakpoint resumed` | Check SBI timer and interrupt availability |
+| `Timer: 100 ticks` | Check the DTB path, RAM map, and reserved regions |
+| `Physical pages: OK` | Check the switch to Sv39 and the UART mapping |
+| `Sv39: translation OK` | Check task switching and the return from U-mode |
+| `Fatal trap` | Save `scause` and `sepc` along with the ELF file for this build |
 
-[Утилита проверки](../../tools/mqpro.py) сверяет ELF, заголовок и загружаемые сегменты Image. С параметром `--log` она также проверяет последовательность сообщений до приглашения и показывает последнюю успешную стадию. Для проверки журнала сохраните файлы той версии, которую загрузили на плате.
+The [verification tool](../../tools/mqpro.py) compares the ELF file with the Image header and loadable segments. With `--log`, it also checks the message sequence up to the prompt and reports the last successful stage. Keep the build artifacts for the exact version you booted on the board so you can check the log.
 
 ```sh
 python3 tools/mqpro.py --log mqpro.log
 ```
 
-Проверка образа без журнала выполняется на компьютере и не подтверждает запуск на физической плате.
+An image check without a log runs on the host and cannot confirm that the kernel booted on a physical board.

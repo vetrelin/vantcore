@@ -1,13 +1,13 @@
 # Vantcore
 
-При обновлении версии синхронизируй README.md с баннером ядра и тестом загрузки. Пиши по-русски, без рекламных фраз и декоративных значков.
+When changing the version, keep README.md, the kernel banner, and the boot test in sync. Use clear, concise English for repository documentation, code comments, GitHub templates, project updates, and commit messages. Avoid promotional language and decorative icons.
 
-- Сохраняй короткое введение, версию, таблицу платформ, описание возможностей и раздел о ресурсах. Команды для повторения проверки убирай под details.
-- Для каждой возможности объясняй, что делает ядро, как это устроено и где границы реализации. Ссылайся на соответствующие исходники.
-- Различай эмулятор, проверенные физические платы и будущие порты. Для каждого запуска указывай условия и результат.
-- После изменения ядра заново измеряй память. Разделяй резерв, фактическое потребление, прошивку, память гостя и расходы эмулятора. Для нагрузки указывай среду и интервал замера. Если данных нет, отмечай это.
-- Vantcore — самостоятельное ядро. Vantcore Desktop — будущий официальный дистрибутив с загрузчиком, минимальным набором пакетов и рабочим столом для плат с 512 МиБ ОЗУ. Выбор загрузчика открыт. Веди раздельный учёт ресурсов ядра и дистрибутива.
+- Keep the short introduction, version, platform table, feature descriptions, and resource section. Put commands for reproducing checks inside `<details>` blocks.
+- For each feature, explain what the kernel does, how it works, and its current limits. Link to the relevant source files.
+- Distinguish emulators, tested physical boards, and planned ports. Report the conditions and outcome of each run.
+- Measure memory again after kernel changes. Report reserved memory, actual usage, firmware, guest RAM, and emulator overhead separately. For load measurements, state the environment and measurement interval. Identify any missing data.
+- Vantcore is a standalone kernel. Vantcore Desktop is the planned official distribution with a bootloader, a minimal set of packages, and a desktop for boards with 512 MiB of RAM. The choice of bootloader remains open. Track kernel and distribution resource usage separately.
 
-- Будущий рабочий стол — минималистичный мозаичный оконный менеджер в духе i3. Приоритеты — клавиатурное управление, рабочие области и небольшой расход памяти.
+- The planned desktop will use a minimalist tiling window manager inspired by i3. Prioritize keyboard controls, workspaces, and low memory usage.
 
-- Все коммиты публикуй только от аккаунта `vetrelin`. Проверяй автора и коммитера до обновления ветки. В сообщении указывай только изменения проекта без соавторов и упоминаний ИИ.
+- Publish commits only under the `vetrelin` account. Verify both the author and the committer before updating the branch. Describe only project changes in commit messages. Do not include co-author credits or references to AI.

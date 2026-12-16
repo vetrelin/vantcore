@@ -1,79 +1,79 @@
-# Формат VantFS v5
+# VantFS v5 disk format
 
-Сектор занимает 512 байт. Целые числа записываются младшим байтом вперёд. Все ссылки состоят из двух 32-битных чисел — номера сектора от начала тома и CRC32 его 512 байт. Нулевая пара означает отсутствие ссылки. CRC32 соответствует `zlib.crc32`.
+Each sector holds 512 bytes. Integers are little-endian. Every reference consists of two 32-bit values, the sector number relative to the start of the volume and the CRC32 of all 512 bytes in that sector. A pair of zeros means there is no reference. CRC32 matches `zlib.crc32`.
 
-## Путь от корня до файла
+## From the root to a file
 
-Секторы 0 и 1 хранят корни двух поколений. Том содержит от 8 до 2 097 152 секторов. Первые 32 группы адресуются напрямую, следующие 1 792 — через индексы. Всего доступно 58 368 записей. Каждый корень указывает на группы по 32 записи. Корневой каталог имеет номер 0 и не занимает запись. Остальные номера вычисляются как `1 + 32 * группа + позиция`, где оба индекса начинаются с нуля.
+Sectors 0 and 1 hold the roots of two generations. A volume contains 8 to 2,097,152 sectors. The root addresses the first 32 groups directly and the next 1,792 through indexes. Each group holds 32 entries, for a total of 58,368 entries. The root directory has node number 0 and occupies no entry. Other node numbers follow the formula `1 + 32 * group + slot`, with both indexes starting at zero.
 
-| Структура | Смещение | Поле |
+| Structure | Offset | Field |
 | --- | ---: | --- |
-| Корень | 0 | Четыре байта `VFS5` |
-| | 4 | CRC32 корня. При вычислении это поле обнуляется |
-| | 8 | Номер поколения, 32 бита |
-| | 12 | Размер диска в секторах, 32 бита |
-| | 16 | 16 нулевых байт |
-| | 32 | 32 прямые ссылки на группы |
-| | 288 | 28 ссылок на индексы по 64 ссылки на группы |
-| Индекс групп | 0 | 64 ссылки по 8 байт |
-| Запись в группе | 0 | Номер родительского каталога, 16 бит |
-| | 2 | Тип, 16 бит. 1 для файла, 2 для каталога, 3 для символической ссылки |
-| | 4 | CRC32 имени без завершающего нуля |
-| | 8 | Ссылка на описание файла или каталога |
-| Описание | 0 | 216 байт под короткое имя с завершающим нулём |
-| | 216 | Ссылка на сектор длинного имени, иначе нулевая пара |
-| | 224 | UID, 32 бита |
-| | 228 | GID, 32 бита |
-| | 232 | Права доступа, 32 бита. Используются младшие 9 бит |
-| | 236 | 4 нулевых байта |
-| | 240 | mtime, 64 бита |
-| | 248 | ctime, 64 бита |
-| | 256 | Длина в байтах, 32 бита. Для каталога всегда 0 |
-| | 260 | 4 нулевых байта под флаги |
-| | 264 | 248 байт данных или 31 ссылка |
+| Root | 0 | Four bytes containing `VFS5` |
+| | 4 | Root CRC32. Set this field to zero when computing the checksum |
+| | 8 | Generation number, 32 bits |
+| | 12 | Disk size in sectors, 32 bits |
+| | 16 | 16 zero bytes |
+| | 32 | 32 direct group references |
+| | 288 | 28 references to indexes, each containing 64 group references |
+| Group index | 0 | 64 references of 8 bytes each |
+| Group entry | 0 | Parent directory number, 16 bits |
+| | 2 | Type, 16 bits. 1 for a file, 2 for a directory, 3 for a symbolic link |
+| | 4 | CRC32 of the name excluding the null terminator |
+| | 8 | Reference to the file or directory inode |
+| Inode | 0 | 216 bytes for a null-terminated short name |
+| | 216 | Reference to the long name sector, or a pair of zeros |
+| | 224 | UID, 32 bits |
+| | 228 | GID, 32 bits |
+| | 232 | Permissions, 32 bits. Only the lowest 9 bits are used |
+| | 236 | 4 zero bytes |
+| | 240 | mtime, 64 bits |
+| | 248 | ctime, 64 bits |
+| | 256 | Length in bytes, 32 bits. Always 0 for directories |
+| | 260 | 4 zero bytes reserved for flags |
+| | 264 | 248 bytes of data or 31 references |
 
-Свободная запись группы заполнена нулями. Имена внутри каталога уникальны. При совпадении хэшей ядро сравнивает сами имена. Кэш поиска по именам существует только в оперативной памяти.
+An unused group entry contains only zeros. Names are unique within a directory. When hashes match, the kernel compares the names themselves. The name lookup cache exists only in RAM.
 
-Имя длиной 216–255 байт записывается целиком в отдельный сектор с нулевым завершением. Поле короткого имени при этом заполнено нулями. Для символической ссылки содержимым служит путь к цели длиной от 1 до 1 023 байт без завершающего нуля. Путь может указывать на отсутствующий объект.
+Names of 216–255 bytes occupy a separate sector containing the full name and a null terminator. The short name field contains only zeros in this case. A symbolic link stores a target path of 1–1,023 bytes without a null terminator. The target may be missing.
 
-Метки времени содержат секунды Unix. Ноль означает, что время неизвестно. Для записей из v1–v3 при переносе назначаются UID и GID 0, режим `0644` для файлов и `0755` для каталогов. Метки таких записей изначально нулевые. Корневой каталог имеет постоянные UID и GID 0 и режим `0755`.
+Timestamps store Unix time in seconds. Zero means the time is unknown. Migration from v1–v3 assigns UID and GID 0, mode `0644` for files, and `0755` for directories. These entries initially have zero timestamps. The root directory always has UID and GID 0 and mode `0755`.
 
-## Размещение данных
+## Data layout
 
-Длина однозначно задаёт значение последних 248 байт описания.
+The file length fully determines how to interpret the last 248 bytes of the inode.
 
-| Размер в байтах | Содержимое поля | Данных на одну ссылку |
+| Size in bytes | Field contents | Data per reference |
 | ---: | --- | ---: |
-| 0–248 | Содержимое файла и нулевое дополнение | — |
-| 249–15 872 | Ссылки на секторы данных | 512 Б |
-| 15 873–1 015 808 | Ссылки на секторы с 64 ссылками на данные | 32 КиБ |
-| 1 015 809–65 011 712 | Ссылки на два уровня индексов по 64 ссылки | 2 МиБ |
+| 0–248 | File contents padded with zeros | — |
+| 249–15,872 | References to data sectors | 512 B |
+| 15,873–1,015,808 | References to sectors containing 64 data references each | 32 KiB |
+| 1,015,809–65,011,712 | References through two index levels with 64 references per index | 2 MiB |
 
-Все ссылки за концом файла нулевые. Пропуски внутри файла и совместное владение сектором в пределах одного поколения запрещены. При переходе через границу старые байты или ссылки переносятся в начало нового сектора. Остальные блоки файла остаются на месте.
+All references past the end of the file are zero. Files cannot contain holes, and a sector cannot have multiple owners within one generation. When a file crosses a layout threshold, the kernel moves the existing bytes or references to the start of a new sector. The remaining file blocks stay in place.
 
-## Фиксация и восстановление
+## Commit and recovery
 
-1. Ядро резервирует свободные секторы в карте в памяти. Записывает данные, затронутые индексы, описание и группу. Секторы активного поколения остаются занятыми.
-2. После успешного сброса на диск ядро пишет новый корень в противоположный слот и снова запрашивает сброс.
-3. Когда устройство подтвердило запись, ядро переключает активное поколение и освобождает заменённые секторы. При неоднозначном результате записи корня том переходит в режим чтения до повторного монтирования.
+1. The kernel reserves free sectors in the in-memory bitmap. It writes the data, affected indexes, inode, and group. Sectors belonging to the active generation remain allocated.
+2. After a successful flush, the kernel writes the new root to the other slot and requests another flush.
+3. Once the device confirms the write, the kernel switches to the new generation and releases the replaced sectors. If the outcome of the root write is uncertain, the volume becomes read-only until remounted.
 
-При переименовании номер узла не меняется. Родитель и хэш имени находятся в записи группы, само имя — в описании узла или отдельном секторе. Все изменённые секторы публикуются одной сменой корня. Индекс имён в ОЗУ обновляется только после подтверждения записи. Перемещение в собственный подкаталог и замена другого узла запрещены.
+Renaming preserves the node number. The group entry stores the parent and name hash. The inode or a separate sector holds the name itself. A single root switch makes all changed sectors visible. The kernel updates the in-memory name index only after the device confirms the write. Moving a directory into its own subtree and replacing another node are prohibited.
 
-Для `OPEN_STAGED` промежуточные записи принадлежат только дескриптору. Они не меняют корень. Вызов `commit` повторно проверяет, свободно ли имя, и публикует файл за одну смену поколения. Вызов `close` без фиксации освобождает зарезервированные блоки. После перезагрузки ядро восстанавливает карту занятых секторов обходом выбранного дерева.
+With `OPEN_STAGED`, intermediate writes belong only to the file descriptor and leave the root unchanged. The `commit` call checks again that the name is free and makes the file visible in a single generation change. Calling `close` without committing releases the reserved blocks. After a reboot, the kernel rebuilds the allocation bitmap by walking the selected tree.
 
-Выбор между поколениями учитывает переполнение 32-битного счётчика. При повреждении нового дерева ядро проверяет предыдущее. Оба поколения могут ссылаться на общий блок, а старые секторы могут быть повторно использованы. Для восстановления важных данных нужна отдельная резервная копия.
+Generation selection handles wraparound of the 32-bit counter. If the newer tree is corrupt, the kernel checks the previous one. Both generations can reference the same block, and old sectors can be reused. Keep a separate backup of important data.
 
-[Драйвер](../fs/vantfs.c) · [Проверка образов](../tools/fsck.py) · [Тесты сбоев](../tests/storage.c)
+[Driver](../fs/vantfs.c) · [Image checker](../tools/fsck.py) · [Failure tests](../tests/storage.c)
 
-## Проект снимков
+## Snapshot design
 
-В v5 два корня нужны для фиксации операций и восстановления. После успешной записи старые секторы можно занять снова. Для снимка с именем нужно сохранять все доступные через него блоки, пока пользователь не удалит снимок.
+In v5, the two roots support commits and recovery. Old sectors become available for reuse after a successful write. A named snapshot would need to retain every block reachable from its root until the user deletes it.
 
-Первый вариант стоит ограничить одним снимком только для чтения. Предлагаемый сценарий — создать снимок перед обновлением, заменить несколько файлов и при необходимости скопировать старый файл из снимка. Откат всего тома и изменяемые копии можно рассматривать позже.
+The proposed first implementation would support one read-only snapshot. A user could take a snapshot before an update, replace several files, and copy an older file back from the snapshot if necessary. Full-volume rollback and writable clones could follow later.
 
-1. В новой версии формата хранить ссылку на отдельную неизменяемую копию корня снимка с контрольной суммой. Создание и удаление публиковать той же сменой поколения, что и изменение каталога. Старый драйвер должен отвергать новый формат.
-2. При монтировании проверять каждое дерево отдельно. Совместное использование блоков между деревьями допустимо, повторная ссылка внутри дерева по-прежнему считается ошибкой. Для одного снимка можно испытать отдельную карту занятых секторов с выделением по мере заполнения. Верхняя оценка дополнительной карты для 1 ГиБ — 256 КиБ без служебных структур.
-3. При изменении живого дерева удерживать блоки снимка. Свободное место считать по объединению карт. Предусмотреть резерв для удаления снимка даже на заполненном томе. Освобождать уникальные блоки только после подтверждения удаления на диске.
-4. Научить проверку и восстановление образов учитывать оба дерева. Испытать сбои на каждом шаге фиксации, повторное использование секторов, повреждение одного дерева и нехватку памяти. Сравнить время монтирования и расход страниц с v5.
+1. In a new format version, store a reference to a separate, immutable, checksummed copy of the snapshot root. Commit snapshot creation and deletion with the same generation switch used for directory changes. The old driver must reject the new format.
+2. Validate each tree separately at mount time. Allow shared blocks across trees while continuing to reject duplicate references within a tree. For a single snapshot, try a separate allocation bitmap that grows on demand. On a 1 GiB volume, the additional bitmap would take at most 256 KiB, excluding bookkeeping structures.
+3. Retain snapshot blocks when modifying the live tree. Calculate free space from the union of the bitmaps. Reserve enough space to delete the snapshot even on a full volume. Release blocks unique to the snapshot only after the device confirms deletion.
+4. Update the image checker and recovery tools to handle both trees. Test failures at every commit step, sector reuse, corruption of one tree, and low memory. Compare mount time and page usage with v5.
 
-Снимок на том же носителе не защищает от поломки устройства. Для этого нужна отдельная копия.
+A snapshot on the same device cannot protect against device failure. Keep a separate copy.

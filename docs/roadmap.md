@@ -1,28 +1,28 @@
-# План Vantcore
+# Vantcore roadmap
 
-Текущая версия — 0.6.5. Предыдущие этапы собраны в [истории версий](history.md). Проверки на физических платах проводим по мере доступа к оборудованию.
+The current version is 0.6.5. See the [version history](history.md) for earlier milestones. We test on physical boards as hardware becomes available.
 
-| Версия | Задача |
+| Version | Work |
 | --- | --- |
-| **0.6.5** | Реализован кэш чтения VantFS до 16 КиБ. В QEMU [измерены расход памяти и скорость повторного чтения](../README.md#скорость-повторного-чтения) |
-| 0.6.6 | Распознавать разделы GPT и MBR, монтировать несколько томов и проверять независимость их кэшей |
-| 0.6.7 | Нагрузочные испытания, восстановление после сбоев, сравнение с ext4 |
-| 0.7 | Загрузка внешних приложений `.vnt` |
-| 0.8 | Планировщик общего назначения, процессы и адресные пространства |
-| 0.9 | Драйверы реального оборудования, контроллер microSD, проверка MQ-Pro |
-| 1.0 | Стабилизация ядра и программного интерфейса |
-| 1.1–1.2 | Цели предстоит согласовать |
+| **0.6.5** | Implemented a VantFS read cache of up to 16 KiB and [measured memory usage and repeated read performance](../README.md#repeated-read-performance) in QEMU |
+| 0.6.6 | Detect GPT and MBR partitions, mount multiple volumes, and verify that each volume has an independent cache |
+| 0.6.7 | Run stress tests, test crash recovery, and compare VantFS with ext4 |
+| 0.7 | Load external `.vnt` applications |
+| 0.8 | Implement a general-purpose scheduler, processes, and address spaces |
+| 0.9 | Develop drivers for physical hardware, including the microSD controller, and test on the MQ-Pro |
+| 1.0 | Stabilize the kernel and its programming interface |
+| 1.1–1.2 | Goals still to be agreed on |
 
-Приоритеты ядра — небольшой расход памяти, надёжное хранение данных и возможность собирать разные дистрибутивы. Vantcore Desktop развивается отдельно.
+The kernel prioritizes low memory usage, reliable storage, and support for building different distributions. Vantcore Desktop is a separate development effort.
 
-## Ориентир для 1.0
+## Goals for 1.0
 
-Цель — ядро общего назначения уровня Linux 1.0 с небольшим расходом памяти. Для оценки предлагается проверять сквозные сценарии на одной и той же сборке.
+The goal is a general-purpose kernel with capabilities comparable to Linux 1.0 and a small memory footprint. We propose running the following end-to-end checks on the same build.
 
-- Загрузить ядро на плате, смонтировать диск и запустить внешнюю программу.
-- Запустить несколько независимых процессов, передать данные через канал, дождаться завершения и вернуть память. Проверить, что сбой одного процесса не останавливает остальные.
-- Проверить доступ разных пользователей к файлам, сохранность данных при нехватке места и восстановление после прерывания записи.
-- Проверить сетевой обмен через сокеты и TCP/IP. Для сети ещё потребуется отдельный этап и выбор устройства.
-- Зафиксировать расход памяти, задержки и пропускную способность с условиями замера. Сравнение с ext4 требует одинаковой нагрузки и сопоставимого устройства.
+- Boot on a physical board, mount a disk, and run an external program.
+- Run several independent processes, pass data through a pipe, wait for the processes to exit, and reclaim their memory. Verify that a failure in one process leaves the others running.
+- Test file access as different users, data integrity when the disk fills up, and recovery after an interrupted write.
+- Test network communication through sockets and TCP/IP. Networking still needs a dedicated milestone and a choice of device.
+- Record memory usage, latency, throughput, and test conditions. Use the same workload and comparable hardware for the ext4 comparison.
 
-Это предлагаемые критерии готовности. Текущие этапы сами по себе не подтверждают достижение цели. [Снимки VantFS](vantfs.md#проект-снимков) пока не привязаны к версии.
+These are proposed readiness criteria. Completing the current milestones alone will not establish that the kernel meets them. [VantFS snapshots](vantfs.md#snapshot-design) have no target version yet.

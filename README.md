@@ -1,25 +1,25 @@
 # <a href="assets/vantcore-light.png#gh-light-mode-only"><img src="assets/vantcore-light.png#gh-light-mode-only" width="80" align="absmiddle" alt=""></a><a href="assets/vantcore.png#gh-dark-mode-only"><img src="assets/vantcore.png#gh-dark-mode-only" width="80" align="absmiddle" alt=""></a> Vantcore
 
-Ядро операционной системы для одноплатных компьютеров на RISC-V. Написано на C и ассемблере.
+An operating system kernel for RISC-V single-board computers, written in C and assembly.
 
-**0.6.5** · RV64 · один аппаратный поток · [BSD-2-Clause](LICENSE)
+**0.6.5** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
 
-Vantcore — самостоятельное ядро для маломощных плат. В версии 0.6.5 VantFS выделяет до 16 КиБ под кэш чтения. Формат диска v5 сохранён. Образы от 0.6.4 можно использовать без переноса данных.
+Vantcore is a standalone kernel for low-power boards. In version 0.6.5, VantFS allocates up to 16 KiB for its read cache. The v5 disk format is unchanged. You can use images from 0.6.4 without migrating your data.
 
-[Запуск на плате](#как-помочь-проекту) · [Замеры скорости и памяти](#скорость-повторного-чтения) · [План развития](docs/roadmap.md) · [История версий](docs/history.md)
+[Testing on hardware](#how-to-contribute) · [Performance and memory measurements](#repeated-read-performance) · [Roadmap](docs/roadmap.md) · [Version history](docs/history.md)
 
-**Vantcore Desktop** — будущий официальный дистрибутив на базе ядра. В планах загрузчик, минимальный набор пакетов и мозаичный рабочий стол с управлением с клавиатуры и рабочими областями для плат с 512 МиБ ОЗУ. Загрузчик для дистрибутива пока не выбран.
+**Vantcore Desktop** is the planned official distribution based on the kernel. It will include a bootloader, a minimal set of packages, and a tiling desktop with keyboard controls and workspaces for boards with 512 MiB of RAM. The choice of bootloader remains open.
 
-## Попробовать
+## Getting started
 
-В Windows запустите [run.cmd](run.cmd) из каталога проекта. Понадобятся MinGW Make, RISC-V GCC, QEMU и Python 3. В Linux используйте GNU Make и команду `make run`. При первом запуске создаётся `vantcore-v5.img` размером 4 МиБ. Повторный запуск подключает тот же диск. Образы исключены из Git.
+On Windows, run [run.cmd](run.cmd) from the project directory. You will need MinGW Make, RISC-V GCC, QEMU, and Python 3. On Linux, use GNU Make and run `make run`. The first run creates a 4 MiB disk image named `vantcore-v5.img`. Subsequent runs reuse the same disk. Git ignores disk images.
 
-При наличии `vantcore-v4.img` от 0.6.3.x, `vantcore-v3.img` от 0.6.2 или `vantcore-v2.img` от 0.6.1 первый запуск проверит старый диск и создаст отдельный образ v5. Приоритет у v4, затем у v3. Исходный диск сохранится. Для повреждённого тома или `vantcore.img` версии 0.6 см. [проверку и перенос](#проверка-и-перенос).
+If you have `vantcore-v4.img` from 0.6.3.x, `vantcore-v3.img` from 0.6.2, or `vantcore-v2.img` from 0.6.1, the first run checks the old disk and creates a separate v5 image. It prefers v4, then v3, then v2. The original disk stays intact. For a damaged volume or a `vantcore.img` from version 0.6, see [Verification and migration](#verification-and-migration).
 
 <details>
-<summary>Проверить сохранение файла и повторное чтение</summary>
+<summary>Check file persistence and repeated reads</summary>
 
-Когда появится `vantcore>`, введите команды по одной на новом томе.
+On a fresh volume, wait for `vantcore>` and enter these commands one at a time.
 
 ```sh
 mkdir notes
@@ -36,101 +36,101 @@ ls /
 df
 ```
 
-После второго чтения счётчик `hits` должен вырасти, а `misses` остаться прежним. Дождитесь приглашения, нажмите Ctrl+A, затем X. Запустите ядро снова из той же папки. Команды `cat /notes/hello.txt` и `cat /backup.txt` должны вывести обе строки.
+After the second read, `hits` should increase while `misses` stays the same. Wait for the prompt, press Ctrl+A, then X. Start the kernel again from the same directory. Both `cat /notes/hello.txt` and `cat /backup.txt` should print both lines.
 
 </details>
 
-## Платформы
+## Platforms
 
-| Платформа | Статус в 0.6.5 | Что проверено |
+| Platform | Status in 0.6.5 | Checks performed |
 | --- | --- | --- |
-| QEMU `virt` · RV64 | Работает | OpenSBI 1.7, один аппаратный поток, ELF с 8 и 512 МиБ, Image со 128 МиБ. Во всех трёх случаях проверены страницы, Sv39, вытеснение задач, обработка ошибки доступа и выход в консоль. Проверены запись и повторное монтирование VantFS. |
-| MangoPi MQ-Pro · Allwinner D1 | Экспериментальная сборка | Проверены заголовок, адрес входа и соответствие Image загружаемым сегментам ELF. На плате ещё не запускалась. Драйвера microSD пока нет. |
+| QEMU `virt` · RV64 | Working | OpenSBI 1.7, one hart, ELF with 8 and 512 MiB, Image with 128 MiB. All three configurations passed page allocation, Sv39, task preemption, and access fault handling checks and reached the shell. VantFS writes and remounts were also tested. |
+| MangoPi MQ-Pro · Allwinner D1 | Experimental build | The header and entry address were checked, and the Image matched the loadable ELF segments. A physical board boot is still unverified. There is no microSD driver yet. |
 
-[Первый запуск на MQ-Pro](boards/mqpro/README.md) · Команда `make check-mqpro` собирает и проверяет файл ядра для U-Boot. Полного образа microSD пока нет.
+[First boot on the MQ-Pro](boards/mqpro/README.md) · Run `make check-mqpro` to build and verify the kernel file for U-Boot. A complete microSD image is not available yet.
 
-## Как помочь проекту
+## How to contribute
 
-Если у вас есть MangoPi MQ-Pro, попробуйте [запустить Vantcore на плате](boards/mqpro/README.md) и [расскажите о результате в GitHub Issues](https://github.com/vetrelin/vantcore/issues/new?template=board-test.md). Если вы адаптировали ядро для другой платы RISC-V, поделитесь и этим опытом.
+If you have a MangoPi MQ-Pro, try [booting Vantcore on your board](boards/mqpro/README.md) and [report the result in GitHub Issues](https://github.com/vetrelin/vantcore/issues/new?template=board-test.md). If you have ported the kernel to another RISC-V board, we would like to hear about that too.
 
-Нам важны и успешные запуски, и случаи, когда загрузка остановилась. Укажите модель и ревизию платы, версию ядра и способ загрузки. Если есть вывод UART, приложите его к отчёту. Так мы сможем уточнить таблицу совместимости и понять, что нужно доработать для конкретной платы.
+Successful boots and failed attempts are both useful. Include the board model and revision, the kernel version, and how you booted it. Attach the UART log if available. These reports help us keep the compatibility table accurate and identify what each board still needs.
 
-Если вам интересен Vantcore, поставьте звезду репозиторию кнопкой **Star** на GitHub. Это поможет другим разработчикам и владельцам плат RISC-V узнать о проекте и присоединиться к тестированию.
+If you are interested in Vantcore, consider giving the repository a **Star** on GitHub. It helps other developers and RISC-V board owners discover the project and join the testing effort.
 
-## Как работает ядро
+## How the kernel works
 
-### Загрузка
+### Boot
 
-В QEMU OpenSBI передаёт ядру номер аппаратного потока и адрес дерева устройств (DTB). [Стартовый код](arch/riscv/start.S) устанавливает стек, обнуляет секцию `.bss` и вызывает [kmain](kernel/main.c). Ядро проверяет номер потока, начальное значение счётчика загрузок и первые четыре байта DTB. Ядро читает из дерева описание памяти при загрузке.
+In QEMU, OpenSBI passes the hart ID and the device tree blob (DTB) address to the kernel. The [startup code](arch/riscv/start.S) sets up the stack, clears `.bss`, and calls [kmain](kernel/main.c). The kernel checks the hart ID, the initial boot counter value, and the first four bytes of the DTB. It reads the memory layout from the device tree at boot.
 
-### Последовательная консоль
+### Serial console
 
-[Драйвер UART](boards/virt/console.c) перед записью каждого символа ждёт готовности передатчика. На MQ-Pro [драйвер UART0](boards/mqpro/console.c) использует порт, уже настроенный загрузчиком. Через этот порт видны сообщения загрузки и диагностика исключений. [Оболочка](kernel/shell.c) принимает строки до 1023 символов по UART. Backspace исправляет ввод. Команда `cp` выполняется в U-mode. Остальные команды встроены в оболочку.
+The [UART driver](boards/virt/console.c) waits for the transmitter to become ready before writing each character. On the MQ-Pro, the [UART0 driver](boards/mqpro/console.c) uses the port configured by the bootloader. The port carries boot messages and exception diagnostics. The [shell](kernel/shell.c) accepts lines of up to 1023 bytes over UART. Use Backspace to correct input. The `cp` command runs in U-mode. The other commands are shell built-ins.
 
-| Команда | Действие |
+| Command | Action |
 | --- | --- |
-| `ls [путь]`, `pwd`, `cd [путь]` | Содержимое каталога, текущий путь и переход между каталогами |
-| `mkdir путь`, `rmdir путь` | Создать или удалить пустой каталог |
-| `touch путь`, `cat путь`, `rm путь` | Создать файл без перезаписи, прочитать или удалить файл |
-| `write путь текст`, `append путь текст` | Заменить содержимое строкой или дописать строку в конец |
-| `cp откуда куда` | Скопировать файл в свободный путь. При нехватке места незавершённая копия отбрасывается |
-| `stat путь` | Тип, номер узла, размер, права, UID, GID и время изменения. Для ссылки показывает саму ссылку |
-| `chmod 640 путь`, `chown UID GID путь` | Изменить права или владельца и группу. Последняя ссылка в пути раскрывается |
-| `mv откуда куда` | Переместить в свободный путь без перезаписи. Для переноса в каталог укажите полное новое имя |
-| `ln -s цель путь`, `readlink путь` | Создать символическую ссылку или посмотреть сохранённую цель |
-| `id`, `as UID GID команда` | Показать идентификаторы или проверить одну файловую команду с заданными правами |
-| `cache` | Показать режим, число страниц, попаданий, промахов и вытеснений кэша чтения |
-| `cache on`, `cache off`, `cache clear` | Включить, отключить или сохранить режим. Все три команды освобождают буферы и обнуляют счётчики. Требуется UID 0 |
-| `bench путь` | 16 раз открыть файл и прочитать до 64 КиБ с начала. Вывести суммарное число байт, такты и частоту счётчика |
-| `df` | Поколение VantFS, свободные секторы и число файлов и каталогов. При восстановлении показывает `read-only` |
-| `demo` | Две задачи в U-mode по очереди печатают A и B |
-| `help` | Список команд |
-| `clear` | Очистка экрана ANSI-терминала |
-| [`fetch`](kernel/fetch.c) | Бирюзовый ASCII-логотип и сведения о системе |
+| `ls [path]`, `pwd`, `cd [path]` | List a directory, print the current path, or change directories |
+| `mkdir path`, `rmdir path` | Create a directory or remove an empty one |
+| `touch path`, `cat path`, `rm path` | Create a file without overwriting an existing one, read a file, or remove it |
+| `write path text`, `append path text` | Replace the file contents with a line or append a line |
+| `cp source destination` | Copy a file to an unused path. If space runs out, discard the incomplete copy |
+| `stat path` | Show type, node number, size, permissions, UID, GID, and modification time. For a symbolic link, show the link itself |
+| `chmod 640 path`, `chown UID GID path` | Change permissions or set the owner and group. Follow the final symbolic link |
+| `mv source destination` | Move to an unused path without overwriting. To move into a directory, supply the full destination name |
+| `ln -s target path`, `readlink path` | Create a symbolic link or display its stored target |
+| `id`, `as UID GID command` | Display the current IDs or test one filesystem command with the specified credentials |
+| `cache` | Show the read cache mode, page count, hits, misses, and evictions |
+| `cache on`, `cache off`, `cache clear` | Enable, disable, or keep the current mode. All three release buffers and reset counters. Requires UID 0 |
+| `bench path` | Open a file 16 times and read up to 64 KiB from the start each time. Report total bytes, elapsed counter ticks, and counter frequency |
+| `df` | Show the VantFS generation, free sectors, and file and directory count. Displays `read-only` after recovery |
+| `demo` | Run two U-mode tasks that take turns printing A and B |
+| `help` | List commands |
+| `clear` | Clear the ANSI terminal screen |
+| [`fetch`](kernel/fetch.c) | Display a cyan ASCII logo and system information |
 
-`RAM` — сумма размеров банков памяти из DTB, включая занятые области. Если данные недоступны, выводится `unknown`. `Kernel` показывает диапазон ядра со стеком, `Hart ID` передаёт прошивка. `Ticks` считает обработанные прерывания таймера с целевой частотой 100 Гц, `Clock` показывает секунды аппаратного счётчика. [Разбор DTB](kernel/hardware.c) выполняется до запуска таймера. `Model` берётся из корня дерева, `ISA` показывает начало строки ISA потока 0 до первого подчёркивания, `Harts` считает доступные узлы CPU. Ядро собрано для RV64 и использует только поток 0. Модель в баннере обозначает цель сборки.
+`RAM` sums the sizes of all memory banks listed in the DTB, including occupied regions. It shows `unknown` if the data is unavailable. `Kernel` reports the kernel address range including the stack. Firmware supplies the `Hart ID`. `Ticks` counts timer interrupts handled at a target rate of 100 Hz. `Clock` shows seconds from the hardware counter. The kernel [parses the DTB](kernel/hardware.c) before starting the timer. `Model` comes from the root of the tree. `ISA` shows the part of hart 0's ISA string before the first underscore. `Harts` counts available CPU nodes. The kernel targets RV64 and uses only hart 0. The model in the banner identifies the build target.
 
-`Timebase` показывает частоту системного счётчика из `/cpus/timebase-frequency`. Она используется для таймера, часов и тайм-аута диска. При отсутствии значения в DTB команда выводит `unknown`, а ядро использует резервную частоту платы. Адреса UART и VirtIO пока задаются при сборке.
+`Timebase` shows the system counter frequency from `/cpus/timebase-frequency`. The kernel uses it for the timer, clock, and disk timeout. When the DTB lacks this value, the command displays `unknown` and the kernel uses the board's fallback frequency. UART and VirtIO addresses are still set at build time.
 
-### Файловая система
+### Filesystem
 
-[VFS](fs/vfs.c) разбирает абсолютные и относительные пути, включая `.` и `..`, и хранит позицию чтения и записи для каждого дескриптора. Доступен один корневой том. У каждой задачи до восьми открытых файлов. Имена чувствительны к регистру, до 255 печатных ASCII-символов без пробелов и `/`. Команда `pwd` выводит путь глубиной до 64 каталогов.
+The [VFS](fs/vfs.c) resolves absolute and relative paths, including `.` and `..`, and tracks the read/write offset for each descriptor. The kernel supports one root volume and up to eight open files per task. Names are case-sensitive and may contain up to 255 printable ASCII characters excluding spaces and `/`. The `pwd` command displays paths up to 64 directories deep.
 
-[VantFS v5](fs/vantfs.c) хранит до 58 368 файлов, ссылок и каталогов помимо корня. Размер тома от 4 КиБ до 1 ГиБ. Ядро выбирает способ хранения по длине файла и меняет его при росте.
+[VantFS v5](fs/vantfs.c) stores up to 58,368 files, symbolic links, and directories in addition to the root. Volumes range from 4 KiB to 1 GiB. The kernel selects a storage layout based on file size and changes it as the file grows.
 
-| Длина файла | Где лежат данные |
+| File size | Data layout |
 | --- | --- |
-| До 248 Б | В описании файла вместе с длиной и правами |
-| До 15,5 КиБ | В отдельных секторах по прямым ссылкам |
-| До 992 КиБ | Через один уровень индексов |
-| До 62 МиБ | Через два уровня индексов, если хватает места на томе |
+| Up to 248 B | Inline in the inode alongside the length and permissions |
+| Up to 15.5 KiB | Separate sectors addressed by direct references |
+| Up to 992 KiB | One level of indexes |
+| Up to 62 MiB | Two levels of indexes, subject to available space on the volume |
 
-На тестовом диске с 1 920 файлами по 6 байт данные и метаданные занимали 7 740 секторов в v2 и 1 980 в v3 и v4. В v5 с короткими именами нужен 1 981 сектор. Два корневых сектора посчитаны отдельно. Начиная с v4 имена длиной 216–255 байт занимают дополнительный сектор. [Описание формата](docs/vantfs.md) содержит схему расположения полей и порядок записи.
+On a test disk with 1,920 files of 6 bytes each, data and metadata occupied 7,740 sectors in v2 and 1,980 in v3 and v4. With short names, v5 needs 1,981 sectors. The two root sectors are counted separately. Since v4, names of 216–255 bytes occupy one extra sector. The [format specification](docs/vantfs.md) describes the field layout and write order.
 
-[Кэш чтения](fs/vantfs.c) хранит проверенные по CRC32 секторы данных, индексов и метаданных. При попадании должны совпасть номер сектора и ожидаемая CRC. Перед попыткой записи в повторно выделенный сектор ядро удаляет старую запись из кэша. Отложенной записи нет. При монтировании ядро освобождает буферы и проверяет том непосредственно на устройстве. Внешние изменения уже смонтированного диска не отслеживаются.
+The [read cache](fs/vantfs.c) stores data, index, and metadata sectors after CRC32 verification. A hit requires both the sector number and the expected CRC to match. Before attempting to write to a reallocated sector, the kernel invalidates its old cache entry. There is no write-back caching. At mount time, the kernel releases the buffers and checks the volume directly on the device. It does not track external changes to an already mounted disk.
 
-Буферы выделяются по 4 КиБ, до 32 секторов по 512 байт. При 16 или менее свободных страницах кэш не растёт. Если первую страницу получить не удалось, чтение работает напрямую. При заполнении алгоритм Clock пропускает недавно использованные записи на один оборот. После удаления последнего узла буферы освобождаются. [Команды диагностики](kernel/files.c) учитывают обращения после монтирования. Счётчики относятся только к этому кэшу, без корневых секторов и отдельного кэша каталога.
+The kernel allocates buffers in 4 KiB pages for up to 32 sectors of 512 bytes each. The cache stops growing when 16 or fewer free pages remain. If the first page cannot be allocated, reads go directly to the device. When the cache is full, the Clock algorithm skips recently used entries for one pass. Removing the last node releases the buffers. The [diagnostic commands](kernel/files.c) count accesses after mounting. The counters cover only this cache and exclude the root sectors and the separate directory cache.
 
-При изменении ядро пишет новые копии затронутых секторов и индексов. Остальные части файла остаются на месте. После сброса данных на диск ядро записывает один из двух корневых секторов с новым номером поколения и снова запрашивает сброс. Только после этого оно разрешает повторное использование старых блоков. Одна операция записи ограничена 4 КиБ. Для записи требуется свободное место под новые блоки и метаданные.
+On modification, the kernel writes new copies of affected sectors and indexes. The rest of the file stays in place. After flushing data to disk, the kernel writes the new root and its generation number to one of the two root sectors and requests a second flush. Only then can it reuse old blocks. A single write is limited to 4 KiB and requires free space for new blocks and metadata.
 
-При монтировании ядро проверяет CRC32 всего доступного дерева, имена, связи каталогов и повторное использование секторов. Если актуальное дерево повреждено, ядро пробует предыдущее. При повреждении одного заголовка или откате том доступен только для чтения. Если корректного дерева нет, консоль запускается без тома. Проверка при запуске занимает тем больше времени, чем больше данных записано.
+At mount time, the kernel verifies CRC32 checksums across the entire reachable tree, checks names and directory relationships, and looks for duplicate sector references. If the current tree is corrupt, it tries the previous one. If either header is damaged or the kernel falls back to the previous generation, the volume mounts read-only. If neither tree is valid, the shell starts without a volume. The more data the volume contains, the longer the boot check takes.
 
-Оба поколения могут ссылаться на одни и те же секторы. При повреждении общего блока могут пострадать оба поколения. Храните резервные копии отдельно.
+Both generations may reference the same sectors. Damage to a shared block can affect both generations. Keep backups on separate storage.
 
-[Драйвер VirtIO Block](boards/virt/disk.c) работает с современным VirtIO MMIO в QEMU и ожидает завершения каждого запроса. Для другой платы понадобится драйвер с тем же [интерфейсом блочного устройства](include/block.h).
+The [VirtIO Block driver](boards/virt/disk.c) uses modern VirtIO MMIO in QEMU and waits for each request to complete. Other boards need a driver implementing the same [block device interface](include/block.h).
 
-### Владельцы и пути
+### Ownership and paths
 
-Консоль запускается с UID и GID 0. Команда `as` временно задаёт идентификаторы для одной файловой команды, кроме `cd`. Это средство для проверки прав. Учётных записей, паролей и дополнительных групп пока нет. Задачи получают копию идентификаторов при создании таблицы дескрипторов.
+The shell starts with UID and GID 0. The `as` command temporarily sets these IDs for one filesystem command, except `cd`. It is a permission testing tool. The kernel has no user accounts, passwords, or supplementary groups yet. Tasks receive a copy of the IDs when their descriptor table is created.
 
-[VFS](fs/vfs.c) выбирает права владельца, основной группы или остальных. UID 0 обходит проверку битов доступа. Для каталога `x` разрешает проход, `r` — просмотр имён, а `w` вместе с `x` — создание, удаление и перемещение записей. У файлов бит `x` сохраняется для будущего загрузчика приложений. Новые файлы получают режим `0644`, каталоги — `0755`. Корень имеет фиксированные права. Владелец и UID 0 могут менять режим. Менять владельца может только UID 0.
+The [VFS](fs/vfs.c) selects the permission bits for the owner, primary group, or others. UID 0 bypasses permission bit checks. On directories, `x` allows traversal, `r` allows listing names, and `w` together with `x` allows creating, deleting, and moving entries. Files retain the `x` bit for a future application loader. New files get mode `0644` and directories get `0755`. The root has fixed permissions. The owner and UID 0 can change the mode. Only UID 0 can change ownership.
 
-`ls` отмечает ссылки знаком `@`. Относительный путь раскрывается от каталога ссылки, абсолютный — от корня тома. При разрешении одного пути допускается до 16 переходов по ссылкам. Команды `rm` и `mv` работают с самой ссылкой.
+`ls` marks symbolic links with `@`. Relative targets resolve from the link's directory and absolute targets from the volume root. Resolving a single path can follow up to 16 links. The `rm` and `mv` commands operate on the link itself.
 
-В QEMU [таймер](arch/riscv/trap.c) считывает часы Goldfish при загрузке и отсчитывает прошедшее время по аппаратному счётчику. В `stat` поле `mtime` отмечает запись данных, `ctime` — изменение данных или атрибутов в секундах Unix. Время чтения и изменение состава родительского каталога не отслеживаются. Если часы недоступны или время старого файла неизвестно, выводится `unknown`.
+In QEMU, the [timer](arch/riscv/trap.c) reads the Goldfish clock at boot and tracks elapsed time with the hardware counter. In `stat`, `mtime` records data writes and `ctime` records changes to data or attributes, both in Unix seconds. The kernel does not track access times or changes to the parent directory's contents. If the clock is unavailable or an older file's timestamp is unknown, the command displays `unknown`.
 
 <details>
-<summary>Проверить права и ссылки в консоли</summary>
+<summary>Test permissions and symbolic links in the shell</summary>
 
 ```sh
 mkdir work
@@ -145,104 +145,108 @@ readlink current
 stat work/saved
 ```
 
-Участник группы 50 прочитает `hello`. Попытка дописать строку вернёт `Permission denied`. После перемещения `readlink` по-прежнему покажет `work/note`. Файл доступен по новому пути и сохранил владельца и режим.
+A member of group 50 can read `hello`. Trying to append a line returns `Permission denied`. After the move, `readlink` still prints `work/note`. The file is accessible at its new path and retains its owner and mode.
 
 </details>
 
-### Физическая память
+### Physical memory
 
-[Диспетчер страниц](kernel/memory.c) выдаёт обнулённые страницы по 4 КиБ. Он берёт непрерывный участок банка памяти после стека ядра до первого резерва, DTB или конца банка. Под карту занятых страниц отводится один бит на страницу с округлением до 4 КиБ. Остальные банки и участки за первой границей пока не используются.
+The [page allocator](kernel/memory.c) hands out zeroed 4 KiB pages. It uses a contiguous region of a memory bank after the kernel stack, ending at the first reserved region, the DTB, or the end of the bank, whichever comes first. The allocation bitmap uses one bit per page, with its total size rounded up to 4 KiB. Other banks and regions beyond the first boundary are currently unused.
 
-В `fetch` поле `Free` показывает свободные страницы этого участка, `In use` — выданные через `page_alloc`. Резерв ядра и сама карта в эти счётчики не входят. В QEMU с диском 4 МиБ и одним коротким файлом при 128 МиБ после очистки кэша свободна 31 721 страница, при 512 МиБ после чтения файла — 130 021 страница.
+In `fetch`, `Free` shows the free pages in this region and `In use` counts pages allocated through `page_alloc`. Both counts exclude the kernel reservation and the bitmap itself. In QEMU with a 4 MiB disk and one small file, the 128 MiB configuration had 31,721 free pages after clearing the cache. The 512 MiB configuration had 130,021 free pages after reading the file.
 
-### Виртуальная память
+### Virtual memory
 
-[Код Sv39](arch/riscv/sv39.c) создаёт трёхуровневые таблицы страниц. Для кода и констант разрешены чтение и исполнение, для данных, стека, свободной памяти и UART — чтение и запись. Ядро использует страницы по 4 КиБ и крупные страницы по 2 МиБ на выровненных участках памяти.
+The [Sv39 implementation](arch/riscv/sv39.c) builds three-level page tables. Code and constants have read and execute permissions. Data, the stack, free memory, and UART have read and write permissions. The kernel uses 4 KiB pages and 2 MiB superpages in aligned regions.
 
-При загрузке ядро временно связывает два разных адреса с одной страницей, записывает значение через один адрес и проверяет его через другой. Затем удаляет временное отображение и освобождает страницу.
+During boot, the kernel temporarily maps one page at two addresses, writes a value through one address, and checks it through the other. It then removes the temporary mapping and frees the page.
 
-### Пользовательские задачи
+### User tasks
 
-[Планировщик](kernel/tasks.c) запускает два экземпляра [демонстрационной программы](user/demo.c) на одном аппаратном потоке. На каждом тике таймера [код переключения](arch/riscv/switch.S) сохраняет целочисленные регистры и адрес продолжения. Следующей получает процессор другая готовая задача. Программы сами не уступают процессор.
+The [scheduler](kernel/tasks.c) runs two instances of the [demo program](user/demo.c) on one hart. On each timer tick, the [context switch code](arch/riscv/switch.S) saves the integer registers and the address at which to resume. The next ready task gets the CPU. The programs do not yield voluntarily.
 
-Задачи разделяют страницу кода только для чтения и исполнения. У каждой свой стек на 4 КиБ. В общей таблице Sv39 ядро отображает для U-mode только текущий стек и код программы. Через `ecall` доступны [системные вызовы](include/syscall.h) `open`, `read`, `write`, `commit`, `close` и `exit`. Ядро проверяет границы буферов в стеке задачи. Оболочка ждёт завершения задач. Загрузки внешних приложений и фоновых процессов пока нет.
+The tasks share a code page with read and execute permissions only. Each has a separate 4 KiB stack. In the shared Sv39 page table, the kernel exposes only the current stack and program code to U-mode. The `ecall` instruction provides access to the [system calls](include/syscall.h) `open`, `read`, `write`, `commit`, `close`, and `exit`. The kernel checks buffer bounds within the task's stack. The shell waits for the tasks to finish. Loading external applications and running background processes are still unsupported.
 
-При загрузке вторая проверка намеренно заставляет A прочитать память ядра. Ядро останавливает A, а B продолжает печатать. После каждого запуска оба стека освобождаются.
+The second boot test deliberately makes A try to read kernel memory. The kernel stops A while B continues printing. Both stacks are released after each run.
 
-Программа [`cp`](user/demo.c) открывает новый файл с флагом `OPEN_STAGED` и копирует данные порциями по 1 024 байта. До вызова `commit` файл доступен только через дескриптор для записи. При ошибке чтения, нехватке места или выходе до `commit` ядро отбрасывает незавершённую копию. При сбое в момент фиксации после перезапуска возможны два результата — файла нет или он записан целиком. Существующий файл команда не перезаписывает.
+The [`cp` program](user/demo.c) opens a new file with `OPEN_STAGED` and copies data in 1,024-byte chunks. Until `commit`, the file is accessible only through its write descriptor. The kernel discards the incomplete copy on a read error, insufficient space, or exit before `commit`. If a failure occurs during commit, the file will either be absent or complete after reboot. The command never overwrites an existing file.
 
-### Исключения
+### Exceptions
 
-При запуске ядро выполняет инструкцию `ebreak`. [Обработчик](arch/riscv/trap.S) сохраняет регистры и передаёт в C причину события и адрес инструкции. Для тестовой точки останова ядро печатает адрес и продолжает со следующей инструкции. При неожиданном исключении в режиме ядра оно выводит причину (`scause`) и адрес (`sepc`), затем останавливается.
+During startup, the kernel executes `ebreak`. The [trap handler](arch/riscv/trap.S) saves the registers and passes the cause and instruction address to C. For the test breakpoint, the kernel prints the address and resumes at the next instruction. For an unexpected kernel-mode exception, it prints the cause (`scause`) and address (`sepc`), then halts.
 
-### Таймер и простой
+### Timer and idle time
 
-[Системный таймер](arch/riscv/trap.c) запрашивает у OpenSBI прерывание каждые 10 мс. Обработчик увеличивает счётчик и назначает следующий срок. После 100 прерываний ядро проверяет выделение и возврат страниц, затем выводит приглашение `vantcore>`. Между прерываниями процессор выполняет `wfi` и ждёт события. Таймер продолжает работать и после загрузки.
+The [system timer](arch/riscv/trap.c) requests an interrupt from OpenSBI every 10 ms. The handler increments the counter and schedules the next deadline. After 100 interrupts, the kernel checks page allocation and release, then proceeds to the `vantcore>` prompt. Between interrupts, the CPU executes `wfi` to wait for an event. The timer continues running after boot.
 
-## Память и нагрузка
+## Memory and system load
 
-Размер ядра измерен от начала кода до вершины стека. Это статическая раскладка памяти с учётом выравнивания. Пиковое использование стека пока не измеряется.
+We measure the kernel from the start of its code to the top of its stack. This static memory layout includes alignment padding. Peak stack usage has yet to be measured.
 
-| Область, байт | QEMU virt | MQ-Pro |
+| Region, bytes | QEMU virt | MQ-Pro |
 | --- | ---: | ---: |
-| Код и заголовок Image | 23 700 | 22 754 |
-| Константы и строки | 3 664 | 3 664 |
-| Код demo и cp | 274 | 274 |
-| Глобальные данные | 3 824 | 3 760 |
-| Резерв стека | 16 384 | 16 384 |
-| Выравнивание | 5 130 | 6 076 |
-| **Всего** | **52 976** | **52 912** |
+| Code and Image header | 23,700 | 22,754 |
+| Constants and strings | 3,664 | 3,664 |
+| demo and cp code | 274 | 274 |
+| Global data | 3,824 | 3,760 |
+| Stack reservation | 16,384 | 16,384 |
+| Alignment padding | 5,130 | 6,076 |
+| **Total** | **52,976** | **52,912** |
 
-Вне этого диапазона размещаются таблицы Sv39 и карта страниц. В QEMU при 128 и 512 МиБ таблицы занимают 6 страниц (24 КиБ), очередь VirtIO занимает одну страницу. Для тома 4 МиБ с одним файлом VantFS выделяет две страницы под карту секторов и кэш каталога. До заполнения кэша чтения это 9 страниц (36 КиБ) в `In use`. При 512 МиБ после чтения короткого файла занято 10 страниц (40 КиБ). Кэш чтения добавляет от 0 до 16 КиБ. Карта выделяется по одной странице на затронутый участок диска размером 16 МиБ, до 64 страниц. Кэш каталога занимает до 228 страниц. С 64 записей ядро пробует построить индекс имён. Если памяти не хватает, остаётся линейный поиск. На томе 4 МиБ с 1 920 файлами сразу после монтирования VantFS занимает 40 КиБ динамической памяти. Для `cp` временно нужны ещё 4 КиБ стека и 4 КиБ на описание незавершённой копии. Карта физической памяти занимает отдельно 4 КиБ при 128 МиБ и 16 КиБ при 512 МиБ. Во время `demo` временно заняты ещё 8 КиБ под два стека.
+The Sv39 page tables and physical page bitmap sit outside this range. In QEMU with 128 or 512 MiB, the tables use 6 pages (24 KiB) and the VirtIO queue uses one page. On a 4 MiB volume with one file, VantFS allocates two pages for the sector bitmap and directory cache. Before the read cache fills, `In use` shows a total of 9 pages (36 KiB). With 512 MiB, reading a small file brings this to 10 pages (40 KiB). The read cache adds 0 to 16 KiB.
 
-В QEMU отдельно OpenSBI сообщает о размере прошивки 317 КБ. Дерево устройств также находится вне диапазона ядра. Успешная загрузка с 8 МиБ показывает проверенную конфигурацию, нижний предел не определён.
+The sector bitmap uses one page for each 16 MiB disk region in use, up to 64 pages. The directory cache uses up to 228 pages. At 64 entries, the kernel tries to build a name index. If memory is insufficient, it keeps using linear search. On a 4 MiB volume with 1,920 files, VantFS uses 40 KiB of dynamic memory immediately after mounting. The `cp` command temporarily needs another 4 KiB for the stack and 4 KiB for the pending copy's metadata.
 
-Нагрузка процессора, энергопотребление и память самого процесса QEMU на компьютере пока не измерялись. Для Vantcore Desktop замеров пока нет.
+The separate physical page bitmap takes 4 KiB with 128 MiB of RAM and 16 KiB with 512 MiB. During `demo`, the two stacks temporarily use another 8 KiB.
 
-### Скорость повторного чтения
+In QEMU, OpenSBI separately reports a firmware size of 317 KB. The device tree also lies outside the kernel range. The kernel booted successfully with 8 MiB. The minimum memory requirement remains unknown.
 
-[Тест](tests/fs.py) выполнялся в Windows, QEMU 11.0.1 `virt`, ELF, один аппаратный поток RV64, 8 МиБ ОЗУ гостя, VirtIO Block, временный образ 4 МиБ. Пять пар запусков с очисткой кэша VantFS перед каждым замером. Каждый интервал охватывает 16 открытий, чтений и закрытий одного файла 4 КиБ порциями по 512 байт, всего 64 КиБ. Время измерено через `rdtime` на частоте 10 МГц без вывода по UART.
+CPU load, power consumption, and the QEMU process's memory usage on the host have yet to be measured. No measurements are available for Vantcore Desktop.
 
-| Кэш чтения | Медиана | Скорость | Попадания / промахи | Буферы | Выдано страниц всего |
+### Repeated read performance
+
+The [benchmark](tests/fs.py) ran on Windows with QEMU 11.0.1 `virt`, an ELF kernel, one RV64 hart, 8 MiB of guest RAM, VirtIO Block, and a temporary 4 MiB image. The benchmark ran five pairs of tests, clearing the VantFS cache before each measurement. Each timed interval covered 16 cycles of opening, reading, and closing the same 4 KiB file in 512-byte chunks, totaling 64 KiB. Timing used `rdtime` at 10 MHz with no UART output during the interval.
+
+| Read cache | Median time | Throughput | Hits / misses | Buffers | Total pages allocated |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Выключен | 28,071 мс | 2,23 МиБ/с | 0 / 288 | 0 | 9 |
-| Включён | 2,089 мс | 29,92 МиБ/с | 279 / 9 | 8 КиБ | 11 |
+| Disabled | 28.071 ms | 2.23 MiB/s | 0 / 288 | 0 | 9 |
+| Enabled | 2.089 ms | 29.92 MiB/s | 279 / 9 | 8 KiB | 11 |
 
-Во второй серии из пяти пар при тех же условиях медианы составили 24,377 мс без кэша и 2,003 мс с кэшем. Число попаданий и промахов совпало с первой серией.
+A second series of five pairs under the same conditions yielded medians of 24.377 ms with the cache disabled and 2.003 ms with it enabled. Hit and miss counts matched the first series.
 
-В кэш помещаются восемь секторов данных и один сектор описания файла. После очистки снова занято 9 страниц. Кэш хоста не очищался. Эти результаты характеризуют повторное чтение небольшого файла в эмуляторе. Скорость записи, последовательного чтения больших файлов и работы на microSD здесь не измерялась.
+The cache holds all eight data sectors and the inode sector. Clearing it brings the count back to 9 pages in use. The host cache was left intact. These results cover repeated reads of a small file in the emulator. The test did not measure writes, sequential reads of large files, or microSD performance.
 
-## Проверка и перенос
+## Verification and migration
 
-[Утилита fsck](tools/fsck.py) проверяет оба поколения без записи на исходный диск. Опция `--copy` читает v1–v5 и собирает новый том VantFS v5 из последнего исправного поколения. Она не перезаписывает существующие файлы. При переносе с v1–v3 файлы и каталоги получают UID и GID 0, стандартные права и неизвестные метки времени. У VantFS v1 контрольная сумма защищает только каталог, поэтому после переноса проверьте содержимое файлов.
+The [fsck utility](tools/fsck.py) checks both generations without writing to the source disk. The `--copy` option reads v1–v5 and builds a new VantFS v5 volume from the latest valid generation. It never overwrites existing files. Migration from v1–v3 assigns files and directories UID and GID 0, default permissions, and unknown timestamps. In VantFS v1, the checksum covers only the directory, so verify file contents after migration.
 
 <details>
-<summary>Проверить образ или перенести данные из предыдущих версий</summary>
+<summary>Check an image or migrate data from earlier versions</summary>
 
-Закройте QEMU. Команды ниже выполняются независимо друг от друга.
+Close QEMU. Each command below is independent.
 
 ```sh
-# Проверить текущий образ
+# Check the current image
 python3 tools/fsck.py vantcore-v5.img
 
-# Перенести данные из 0.6, если нового диска ещё нет
+# Migrate data from 0.6 if the new disk does not exist yet
 python3 tools/fsck.py vantcore.img --copy vantcore-v5.img
 
-# Вручную повторить автоматический перенос исправного диска 0.6.3
+# Manually repeat the automatic upgrade of a healthy 0.6.3 disk
 python3 tools/fsck.py vantcore-v4.img --upgrade vantcore-v5.img
 
-# Восстановить последнее читаемое поколение в отдельном файле
+# Recover the latest readable generation to a separate file
 python3 tools/fsck.py vantcore-v5.img --copy recovered.img
 ```
 
-Команда `make run` использует `vantcore-v5.img`. Если уже есть такой файл, повторного переноса не будет. Если хотя бы одно поколение исходного тома повреждено, автоматический перенос остановится. Сохраните старый образ и проверьте его командой `python3 tools/fsck.py vantcore-v4.img` с нужным именем файла. Для извлечения читаемого поколения используйте `--copy` с новым именем.
+`make run` uses `vantcore-v5.img`. If the file already exists, migration is skipped. Automatic migration stops if either generation of the source volume is damaged. Keep the old image and check it with `python3 tools/fsck.py vantcore-v4.img`, substituting the actual filename. To extract a readable generation, use `--copy` with a new filename.
 
 </details>
 
 <details>
-<summary>Как повторить проверку</summary>
+<summary>Reproduce the checks</summary>
 
-Использованы GCC 15.1.0 для riscv64-unknown-elf с оптимизацией `-Os`, GNU Make и QEMU 11.0.1. В Windows с MinGW вместо `make` используйте `mingw32-make`.
+The tests used GCC 15.1.0 for riscv64-unknown-elf with `-Os`, GNU Make, and QEMU 11.0.1. On Windows with MinGW, substitute `mingw32-make` for `make`.
 
 ```sh
 make
@@ -250,18 +254,18 @@ riscv64-unknown-elf-size -A vantcore.elf
 riscv64-unknown-elf-readelf -lW vantcore.elf
 make test
 make test-storage
-# Только проверка кэша и пять пар замеров после сборки
+# After building, run only the cache checks and five pairs of measurements
 python3 tests/fs.py --cache
 make run
 ```
 
-[Интеграционный тест](tests/fs.py) использует временные образы, завершает QEMU и запускает его снова. Проверяются сохранность данных, копирование через системные вызовы, отказ при нехватке места, восстановление из предыдущего каталога и запуск без диска. Для теста нужен Python 3.9 или новее. В Windows после сборки можно вызвать `py -3 tests/fs.py`, если установлен Python Launcher. Тест также проверяет перенос VantFS v1–v3, восстановление в новый файл, права, ссылки, время и повторное копирование после освобождения места.
+The [integration test](tests/fs.py) uses temporary images and restarts QEMU between runs. It checks persistence, copying through system calls, handling of insufficient space, recovery from the previous directory, and booting without a disk. It requires Python 3.9 or later. On Windows with the Python Launcher installed, run `py -3 tests/fs.py` after building. The test also covers migration from VantFS v1–v3, recovery to a new file, permissions, symbolic links, timestamps, and retrying a copy after freeing space.
 
-[Тест драйвера](tests/storage.c) собирается обычным GCC для компьютера. В проверке 0.6.5 прошли 65 симуляций отказа при записи файла, 215 при копировании и 30 при переименовании. Проверены попадания, вытеснение, отказ от роста при нехватке памяти и чтение в обход кэша. Отдельно проверены все три перехода между способами хранения, освобождение кэша и 3 000 смешанных операций со сверкой содержимого. На диске с 906 файлами тест удалил каждый второй файл, увеличил первый до 1 МиБ и проверил оставшиеся файлы после повторного монтирования. Драйвер проверен на 4 096 файлах. В QEMU с 8 МиБ ОЗУ проверены чтение последнего сектора тома 1 ГиБ, дописывание, перезагрузка и удаление файла. Физическое отключение питания на плате ещё не проверялось.
+The [driver test](tests/storage.c) builds with the host's standard GCC. Version 0.6.5 passed 65 simulated failures during file writes, 215 during copies, and 30 during renames. The tests covered cache hits, eviction, stopping cache growth under memory pressure, and uncached reads. Separate checks covered all three storage layout transitions, cache release, and 3,000 mixed operations with content verification. On a disk with 906 files, the test deleted every other file, grew the first to 1 MiB, and checked the remaining files after remounting. The driver was also tested with 4,096 files. In QEMU with 8 MiB of RAM, the tests read the last sector of a 1 GiB volume, appended data, rebooted, and deleted the file. Power loss on a physical board has yet to be tested.
 
-Диапазон ядра начинается с адреса первого сегмента LOAD и заканчивается на адресе последнего LOAD плюс его MemSiz. Секции отладки в ОЗУ гостя не загружаются.
+The kernel range starts at the address of the first LOAD segment and ends at the address of the last LOAD segment plus its MemSiz. Debug sections are never loaded into guest RAM.
 
-После сообщений OpenSBI ожидается такой вывод (адрес зависит от сборки).
+After the OpenSBI messages, expect the following output. The address varies by build.
 
 ```text
 Vantcore 0.6.5 | RV64 | QEMU virt
@@ -279,6 +283,6 @@ Type help for commands.
 vantcore>
 ```
 
-Для выхода нажмите Ctrl+A, затем X.
+To exit, press Ctrl+A, then X.
 
 </details>
