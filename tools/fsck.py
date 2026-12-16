@@ -1,5 +1,6 @@
-"""Check both VantFS generations and optionally rebuild into a NEW v4 file."""
+"""Check both VantFS generations and optionally rebuild into a NEW v5 file."""
 import argparse
+import mmap
 import os
 import tempfile
 from pathlib import Path
@@ -99,7 +100,15 @@ def indexed(image, bank, version):
             length = max(0, length-span)
         require(not length, "file too large")
 
-    for group, ref in enumerate(struct.iter_unpack("<II", root[32:])):
+    def group_refs():
+        for i, ref in enumerate(struct.iter_unpack("<II", root[32:])):
+            if version != b"VFS5" or i < 32:
+                yield i, ref
+            elif ref != (0, 0):
+                for j, child in enumerate(struct.iter_unpack("<II", read(*ref))):
+                    yield 32+(i-32)*64+j, child
+
+    for group, ref in group_refs():
         if ref == (0, 0):
             continue
         for i, entry in enumerate(struct.iter_unpack("<HHIII", read(*ref))):
@@ -107,7 +116,7 @@ def indexed(image, bank, version):
                 continue
             parent, kind, key, b, crc = entry
             node = read(b, crc)
-            if version == b"VFS4":
+            if version in (b"VFS4", b"VFS5"):
                 attrs = struct.unpack_from("<4I2Q", node, 224)
                 long_name = struct.unpack_from("<II", node, 216)
                 if long_name != (0, 0):
@@ -147,6 +156,10 @@ def v4(image, bank):
     return indexed(image, bank, b"VFS4")
 
 
+def v5(image, bank):
+    return indexed(image, bank, b"VFS5")
+
+
 def rebuild(nodes, size):
     image = bytearray(1024)
     groups = {}
@@ -161,33 +174,41 @@ def rebuild(nodes, size):
         group, index = divmod(n-1, 32)
         table = groups.setdefault(group, bytearray(512))
         refs = data
-        require(len(data) <= 31*64*64*512, "file too large for v4")
+        require(len(data) <= 31*64*64*512, "file too large for v5")
         for _ in range(levels(len(data))):
             refs = b"".join(add(refs[i:i+512]) for i in range(0, len(refs), 512))
         label = name.ljust(224, b"\0") if len(name) < 216 else bytes(216)+add(name)
         inode = add(label + struct.pack("<4I2QII", *attrs, len(data), 0) + refs)
         struct.pack_into("<HHI8s", table, index*16, parent, kind, crc32(name), inode)
     root = bytearray(512)
+    indexes = {}
     for group, table in groups.items():
-        root[32+group*8:40+group*8] = add(table)
-    size = max(size, len(image)+512)
-    require(size <= 64*1024*1024, "rebuilt image too large")
-    struct.pack_into("<4sIII", root, 0, b"VFS4", 0, 0, size//512)
+        if group < 32:
+            root[32+group*8:40+group*8] = add(table)
+        else:
+            i, j = divmod(group-32, 64)
+            indexes.setdefault(i, bytearray(512))[8*j:8*j+8] = add(table)
+    for i, sector in indexes.items():
+        root[288+i*8:296+i*8] = add(sector)
+    size = max(size, len(image)+1024)
+    require(size <= 1024*1024*1024, "rebuilt image too large")
+    struct.pack_into("<4sIII", root, 0, b"VFS5", 0, 0, size//512)
     struct.pack_into("<I", root, 4, crc32(root))
     image[:1024] = root*2
-    image.extend(bytes(size-len(image)))
-    require(v4(image, 0)[1] == nodes, "rebuilt data mismatch")
-    return image
+    return image, size
 
 
-def save_new(dest, data):
+def save_new(dest, data, size, nodes):
     # Publish only a complete image, without replacing an existing path.
     tmp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
     try:
         with tmp:
             tmp.write(data)
+            tmp.truncate(size)
             tmp.flush()
             os.fsync(tmp.fileno())
+        with open(tmp.name, "rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as saved:
+            require(v5(saved, 0)[1] == nodes, "rebuilt data mismatch")
         if os.name == "nt":
             os.rename(tmp.name, dest)
         else:
@@ -198,13 +219,17 @@ def save_new(dest, data):
 
 def check(path, dest, upgrade=False):
     size = path.stat().st_size
-    require(4096 <= size <= 64*1024*1024 and size % 512 == 0, "unsupported disk size")
-    image = path.read_bytes()
+    require(4096 <= size <= 1024*1024*1024 and size % 512 == 0, "unsupported disk size")
+    with path.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        return inspect(image, size, dest, upgrade)
+
+
+def inspect(image, size, dest, upgrade):
     headers = (image[:4], image[512:516])
-    parser = next((read for magic, read in ((b"VFS4", v4), (b"VFS3", v3), (b"VFS2", v2))
+    parser = next((read for magic, read in ((b"VFS5", v5), (b"VFS4", v4), (b"VFS3", v3), (b"VFS2", v2))
                    if magic in headers), v1)
     if upgrade:
-        require(parser in (v2, v3), "automatic upgrade expects a v2 or v3 disk")
+        require(parser in (v2, v3, v4), "automatic upgrade expects a v2, v3 or v4 disk")
     best, failures = None, 0
     for bank in (0, 1):
         try:
@@ -222,8 +247,8 @@ def check(path, dest, upgrade=False):
     if upgrade:
         require(not failures, "automatic upgrade stopped: inspect both banks and use --copy for recovery")
     if dest:
-        data = rebuild(best[1], size)
-        save_new(dest, data)
+        data, length = rebuild(best[1], size)
+        save_new(dest, data, length, best[1])
         print(f"copied generation {best[0]} to {dest}")
         return 0
     return int(bool(failures))
@@ -233,8 +258,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("disk", type=Path)
     output = cli.add_mutually_exclusive_group()
-    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new v4 file")
-    output.add_argument("--upgrade", type=Path, help="upgrade a healthy v2 or v3 disk into a new v4 file")
+    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new v5 file")
+    output.add_argument("--upgrade", type=Path, help="upgrade a healthy v2, v3 or v4 disk into a new v5 file")
     args = cli.parse_args()
     try:
         sys.exit(check(args.disk, args.copy or args.upgrade, args.upgrade is not None))

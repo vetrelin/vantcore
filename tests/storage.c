@@ -227,18 +227,18 @@ static void density(void)
 {
     struct fs_info s;
     char name[16];
-    for (int i = 0; i < 1920; ++i) {
+    for (int i = 0; i < 4096; ++i) {
         snprintf(name,sizeof name,"item%d",i);
         assert(fs->create(0,name,FILE_NODE,"hello\n",6,(struct identity){0}) == i+1);
     }
-    assert(fs->create(0,"extra",FILE_NODE,NULL,0,(struct identity){0}) == FULL);
+
     assert(!vfs_rename("item33","moved"));
     assert(fs->lookup(0,"item33") == NOT_FOUND && fs->lookup(0,"moved") == 34);
     assert(!vfs_rename("moved","item33"));
     fs->info(&s);
-    assert(s.available == BLOCKS-2-60-1920 && pages == 10);
+    assert(s.available == BLOCKS-2-128-4096-2 && pages == 20);
     mount_disk();
-    for (int i = 1919; i >= 0; --i) {
+    for (int i = 4095; i >= 0; --i) {
         snprintf(name,sizeof name,"item%d",i);
         assert(fs->lookup(0,name) == i+1);
         verify(i+1,"hello\n",6);
@@ -247,7 +247,7 @@ static void density(void)
     }
     fs->info(&s);
     assert(!s.nodes && s.available == BLOCKS-2 && pages == 1);
-    puts("1920 small files: 1980 sectors plus two roots, cache released");
+    puts("4096 small files: 4226 sectors plus two roots, cache released");
 }
 
 static void boundaries(void)

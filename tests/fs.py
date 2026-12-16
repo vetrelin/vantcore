@@ -50,7 +50,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.3.1 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.4 | RV64 | QEMU virt" in log
             yield run
         finally:
             serial.close()
@@ -132,11 +132,11 @@ def upgrade(tmp):
     with boot(new) as run:
         info = run("df")
         print(info, flush=True)
-        assert "6210/8192 sectors free" in info and "1920/1920" in info
+        assert "6209/8192 sectors free" in info and "1920/58368" in info
         assert "In use    17 pages" in run("fetch")
         for i in (0, 31, 32, 63, 64, 1024, 1919):
             assert run(f"cat item{i}") == "hello\n"
-        assert "No space" in run("touch extra")
+        assert not run("touch beyond")
         assert not run("rm item900")
         assert not run("cp item1919 extra")
     with boot(new) as run:
@@ -262,15 +262,63 @@ def hardware(tmp):
         assert "Model     unknown" in run("fetch")
 
 
+def last_sector(tmp):
+    # A v4 fixture with a single inline file. Move its group and inode to
+    # the last branch and sector of a 1 GiB v5 image without filling the disk.
+    raw, big = tmp/"old4.img", tmp/"last.img"
+    name = b"edge"
+    inode = struct.pack("<224s4I2QII248s", name, 12, 45, 0o640, 0, 0, 0, 3, 0, b"ok\n")
+    def ref(b, payload):
+        return struct.pack("<II", b, zlib.crc32(payload))
+
+    def header(version, sectors, refs):
+        root = bytearray(struct.pack("<4sIII16x", version, 0, 0, sectors)+refs)
+        struct.pack_into("<I", root, 4, zlib.crc32(root))
+        return root*2
+
+    slot = struct.pack("<HHI", 0, 1, zlib.crc32(name))
+    group = slot + ref(3, inode) + bytes(496)
+    raw.write_bytes(header(b"VFS4", 8, ref(2, group)+bytes(472))+group+inode+bytes(2048))
+    fsck(raw, "--upgrade", big)
+    fsck(big)
+    with boot(big, 8) as run:
+        assert "UID 12  GID 45" in run("stat edge")
+    group = bytes(496)+slot+ref(2097151, inode)
+    page = bytes(504)+ref(3, group)
+    with big.open("wb") as disk:
+        disk.write(header(b"VFS5", 2097152, bytes(472)+ref(2, page))+page+group)
+        disk.seek(2097151*512)
+        disk.write(inode)
+    fsck(big)
+    with boot(big, 8) as run:
+        assert "inode 58368" in run("stat edge")
+        assert run("cat edge") == "ok\n"
+        assert not run("append edge more")
+    with boot(big, 8) as run:
+        assert run("cat edge") == "ok\nmore\n"
+        assert not run("rm edge")
+        assert "2097150/2097152" in run("df")
+    fsck(big)
+
+
 def check(tmp):
+    last_sector(tmp)
     hardware(tmp)
+    big = tmp/"big.img"
+    subprocess.run([sys.executable, ROOT/"tools/mkfs.py", big, "--sectors", "2097152"], check=True)
+    with boot(big, 8) as run:
+        assert "2097150/2097152" in run("df")
+        assert not run("write hello large")
+    with boot(big, 8) as run:
+        assert run("cat hello") == "large\n"
+    fsck(big)
     disk = tmp/"test.img"
     create(disk)
     lines = [f"{i:02} " + "x"*100 for i in range(13)]
     data = "".join(line + "\n" for line in lines)
     with boot(disk, 8) as run:
         assert run("pwd") == "/\n"
-        assert "VantFS v4" in run("df")
+        assert "VantFS v5" in run("df")
         assert not run("touch empty")
         assert not run("cp empty other")
         assert run("cat other") == ""
@@ -357,7 +405,7 @@ def check(tmp):
     with boot(large) as run:
         for i in range(70):
             assert not run(f"touch f{i}")
-        assert "70/1920" in run("df")
+        assert "70/58368" in run("df")
         assert not run("write f69 old-data")
         assert not run("write f69 new-data")
     with boot(large) as run:

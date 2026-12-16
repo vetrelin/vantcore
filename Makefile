@@ -26,8 +26,10 @@ endif
 endif
 
 # Prefer the newest source. Never overwrite or reformat an old disk.
-vantcore-v4.img:
-ifneq ($(wildcard vantcore-v3.img),)
+vantcore-v5.img:
+ifneq ($(wildcard vantcore-v4.img),)
+	$(PYTHON) tools/fsck.py vantcore-v4.img --upgrade $@
+else ifneq ($(wildcard vantcore-v3.img),)
 	$(PYTHON) tools/fsck.py vantcore-v3.img --upgrade $@
 else ifneq ($(wildcard vantcore-v2.img),)
 	$(PYTHON) tools/fsck.py vantcore-v2.img --upgrade $@
@@ -36,8 +38,8 @@ else
 endif
 
 QEMU = qemu-system-riscv64 -M virt -m 128M -smp 1 -bios default -nographic
-run: vantcore.elf vantcore-v4.img
-	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v4.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
+run: vantcore.elf vantcore-v5.img
+	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v5.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
 
 .PHONY: check-mqpro test
 check-mqpro: mqpro

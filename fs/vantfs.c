@@ -3,15 +3,15 @@
 #include "trap.h"
 #include "kstring.h"
 
-// VantFS v4. Each on-disk structure occupies one little-endian sector.
+// VantFS v5. Each on-disk structure occupies one little-endian sector.
 // A reference checks the next sector with CRC32 (IEEE).
-enum { MAGIC = 0x34534656, GROUPS = 60, SLOTS = 32, LIMIT = GROUPS*SLOTS,
+enum { MAGIC = 0x35534656, DIRECT = 32, ROOTS = 60, GROUPS = DIRECT+(ROOTS-DIRECT)*64, SLOTS = 32, LIMIT = GROUPS*SLOTS,
        FAN = 64, TOP = 31, MAX_BYTES = TOP*FAN*FAN*SECTOR,
-       MAP_BITS = PAGE_SIZE*8, MAPS = 4 };
+       MAP_BITS = PAGE_SIZE*8, MAPS = 64 };
 struct ref { unsigned block, crc; };
 struct root {
     unsigned magic, crc, generation, sectors, reserved[4];
-    struct ref group[GROUPS];
+    struct ref group[ROOTS];
 };
 struct slot { unsigned short parent, type; unsigned hash; struct ref inode; };
 struct group { struct slot item[SLOTS]; };
@@ -32,15 +32,33 @@ static const struct block *disk;
 static struct root root;
 static struct group *cache[(GROUPS+7)/8];
 static unsigned char *map[MAPS];
-static unsigned bank, available, count, cursor, readonly;
+static unsigned high, bank, available, count, cursor, readonly;
 static int device_error;
 
 // A single optional page accelerates large directories. Links use node
 // numbers, so neither the cache layout nor the on-disk slots need pointers.
 enum { BUCKETS = 128, INDEX_THRESHOLD = 64 };
-struct directory_index { unsigned short head[BUCKETS], next[LIMIT]; };
+struct directory_index { unsigned short head[BUCKETS], next[1920]; };
 _Static_assert(sizeof(struct directory_index) == PAGE_SIZE, "directory index");
 static struct directory_index *names;
+static unsigned short *chains[(LIMIT-1920+2047)/2048];
+
+static unsigned short *chain(unsigned n)
+{
+    if (n <= 1920) return &names->next[n-1];
+    unsigned i = n-1921;
+    return &chains[i/2048][i%2048];
+}
+
+static void drop_index(void)
+{
+    if (names) page_free(names);
+    names = 0;
+    for (unsigned i = 0; i < sizeof chains/sizeof chains[0]; ++i) {
+        if (chains[i]) page_free(chains[i]);
+        chains[i] = 0;
+    }
+}
 
 static unsigned crc32(const void *src, unsigned len)
 {
@@ -89,6 +107,9 @@ static unsigned parent(unsigned n) { return n ? slot(n)->parent : 0; }
 static int mark(unsigned b, int take)
 {
     if (b < 2 || b >= root.sectors) return 0;
+    if (!map[b/MAP_BITS]) {
+        if (!take || !(map[b/MAP_BITS] = page_alloc())) { device_error = 1; return 0; }
+    }
     unsigned char *p = &map[b/MAP_BITS][b%MAP_BITS/8];
     unsigned mask = 1u << (b%8);
     if (!!(*p & mask) == take) return 0;
@@ -114,7 +135,11 @@ static void link_name(unsigned n)
 {
     struct slot *s = slot(n);
     unsigned b = bucket(s->parent,s->hash);
-    names->next[n-1] = names->head[b];
+    if (n > 1920) {
+        unsigned i = (n-1921)/2048;
+        if (!chains[i] && !(chains[i] = page_alloc())) { drop_index(); return; }
+    }
+    *chain(n) = names->head[b];
     names->head[b] = n;
 }
 
@@ -122,10 +147,11 @@ static void link_name(unsigned n)
 // optional index leaves find_before on the linear scan.
 static void added(unsigned n, unsigned end)
 {
+    if (n > high) high = n;
     ++count;
     if (names) link_name(n);
     else if (count == INDEX_THRESHOLD && (names = page_alloc())) {
-        for (unsigned j = 1; j <= end; ++j)
+        for (unsigned j = 1; names && j <= end; ++j)
             if (kind(j)) link_name(j);
     }
 }
@@ -135,14 +161,13 @@ static void removed(unsigned n)
     --count;
     if (!names) return;
     if (count < INDEX_THRESHOLD/2) {
-        page_free(names);
-        names = 0;
+        drop_index();
         return;
     }
     struct slot *s = slot(n);
     unsigned short *p = &names->head[bucket(s->parent,s->hash)];
-    while (*p && *p != n) p = &names->next[*p-1];
-    if (*p) *p = names->next[n-1];
+    while (*p && *p != n) p = chain(*p);
+    if (*p) *p = *chain(n);
 }
 
 static int read_name(const struct inode *node, char *out)
@@ -165,7 +190,7 @@ static int find_before(unsigned dir, const char *name, unsigned end)
     unsigned key = hash(name);
     struct inode node;
     unsigned first = names ? names->head[bucket(dir,key)] : 1;
-    for (unsigned n = first; n && n < end; n = names ? names->next[n-1] : n+1) {
+    for (unsigned n = first; n && n < end; n = names ? *chain(n) : n+1) {
         struct slot *s = slot(n);
         if (!s || !s->type || s->parent != dir || s->hash != key) continue;
         char candidate[256];
@@ -177,7 +202,7 @@ static int find_before(unsigned dir, const char *name, unsigned end)
 
 static int lookup(unsigned dir, const char *name)
 {
-    return find_before(dir,name,LIMIT+1);
+    return find_before(dir,name,high+1);
 }
 
 static int name(unsigned n, char *out)
@@ -206,7 +231,7 @@ static int stat_node(unsigned n, struct file_stat *out)
 static int list(unsigned dir, emit_fn emit)
 {
     char buf[256];
-    for (unsigned n = 1; n <= LIMIT; ++n) {
+    for (unsigned n = 1; n <= high; ++n) {
         if (!kind(n) || parent(n) != dir) continue;
         if (name(n,buf) < 0) return IO_ERROR;
         emit(buf,kind(n));
@@ -264,8 +289,8 @@ static int valid_name(const char *s)
 
 static void reset(void)
 {
-    if (names) page_free(names);
-    names = 0;
+    drop_index();
+    high = 0;
     for (unsigned i = 0; i < (GROUPS+7)/8; ++i) {
         if (cache[i]) page_free(cache[i]);
         cache[i] = 0;
@@ -285,8 +310,8 @@ static int prepare(unsigned i)
 static void trim_cache(unsigned i)
 {
     unsigned first = i/8*8;
-    for (unsigned j = first; j < first+8 && j < GROUPS; ++j)
-        if (root.group[j].block) return;
+    for (unsigned j = first*SLOTS+1; j <= (first+8)*SLOTS; ++j)
+        if (kind(j)) return;
     if (cache[i/8]) page_free(cache[i/8]);
     cache[i/8] = 0;
 }
@@ -308,13 +333,23 @@ static int validate(void)
     count = 0;
     available = root.sectors - 2;
     cursor = 2;
-    for (unsigned i = 0; i*MAP_BITS < root.sectors; ++i)
-        if (!(map[i] = page_alloc())) { device_error = 1; return 0; }
-    for (unsigned i = 0; i < GROUPS; ++i) {
+    if (!(map[0] = page_alloc())) { device_error = 1; return 0; }
+    for (unsigned i = 0; i < ROOTS; ++i) {
         struct ref r = root.group[i];
         if (!r.block && !r.crc) continue;
-        if (!prepare(i)) { device_error = 1; return 0; }
-        if (!mark(r.block,1) || !load(r,group(i))) return 0;
+        struct index index;
+        unsigned base = i, length = 1;
+        if (i >= DIRECT) {
+            if (!mark(r.block,1) || !load(r,&index)) return 0;
+            base = DIRECT+(i-DIRECT)*FAN;
+            length = FAN;
+        }
+        for (unsigned j = 0; j < length; ++j) {
+            struct ref item = length == 1 ? r : index.child[j];
+            if (!item.block && !item.crc) continue;
+            if (!prepare(base+j)) { device_error = 1; return 0; }
+            if (!mark(item.block,1) || !load(item,group(base+j))) return 0;
+        }
     }
     for (unsigned n = 1; n <= LIMIT; ++n) {
         struct slot *s = slot(n);
@@ -345,13 +380,15 @@ static int validate(void)
 
 // A single write spans at most nine data sectors, two indices per level,
 // one inode and one group. Until the root is durable, keep all old blocks.
-struct transaction { unsigned used, added[16], retired[16]; };
+struct transaction { unsigned used, added[18], retired[18]; };
 
 static int stage(struct transaction *tx, struct ref *r, const void *data)
 {
-    if (!available || tx->used == 16) return FULL;
-    while (!mark(cursor,1))
+    if (!available || tx->used == 18) return FULL;
+    while (!mark(cursor,1)) {
+        if (!map[cursor/MAP_BITS]) return FULL;
         if (++cursor == root.sectors) cursor = 2;
+    }
     tx->added[tx->used] = cursor;
     tx->retired[tx->used++] = r->block;
     r->block = cursor;
@@ -390,18 +427,35 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
     next.item[(n-1)%SLOTS] = value;
     struct root header;
     memcpy(&header,&root,SECTOR);
-    // Reserve room for unlink even when a write fills the volume.
-    if (value.type && available < 1u + !header.group[i].block)
-        return cancel(tx,FULL);
-    unsigned live = 0;
-    for (unsigned j = 0; j < SLOTS; ++j) live += !!next.item[j].type;
-    unsigned empty = 0;
-    int rc = 0;
-    if (live) rc = stage(tx,&header.group[i],&next);
-    else {
-        empty = header.group[i].block;
-        header.group[i] = (struct ref){0};
+    // The first 1024 nodes keep the one-level fast path.
+    struct index index = {0};
+    unsigned k = i < DIRECT ? i : DIRECT+(i-DIRECT)/FAN;
+    struct ref *top = &header.group[k], *leaf = top;
+    if (i >= DIRECT) {
+        if (top->block && !load(*top,&index)) return cancel(tx,IO_ERROR);
+        leaf = &index.child[(i-DIRECT)%FAN];
     }
+    unsigned live = 0, empty = 0, retired_index = 0;
+    for (unsigned j = 0; j < SLOTS; ++j) live += !!next.item[j].type;
+    int rc = 0;
+    if (live) rc = stage(tx,leaf,&next);
+    else {
+        empty = leaf->block;
+        *leaf = (struct ref){0};
+    }
+    if (!rc && i >= DIRECT) {
+        unsigned children = 0;
+        for (unsigned j = 0; j < FAN; ++j) children += !!index.child[j].block;
+        if (children) rc = stage(tx,top,&index);
+        else {
+            retired_index = top->block;
+            *top = (struct ref){0};
+        }
+    }
+    // Leave room for an unlink, including a possible second level.
+    unsigned reserve = high > DIRECT*SLOTS || i >= DIRECT ? 2 : 1;
+    if (!rc && value.type && available + !!root.group[k].block < reserve)
+        return cancel(tx,FULL);
     if (rc < 0 || !disk->flush()) return cancel(tx,rc < 0 ? rc : IO_ERROR);
     ++header.generation;
     header.crc = checksum(&header);
@@ -418,7 +472,9 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
     memcpy(&root,&header,SECTOR);
     *slot(n) = value;
     if (!existed || moved) added(n,LIMIT);
+    if (retired_index) mark(retired_index,0);
     if (empty) {
+        while (high && !kind(high)) --high;
         mark(empty,0);
         trim_cache(i);
     }
@@ -683,7 +739,7 @@ static int finish(struct pending *p, int commit)
 static int remove_node(unsigned n)
 {
     if (readonly) return READ_ONLY;
-    for (unsigned i = 1; i <= LIMIT; ++i)
+    for (unsigned i = 1; i <= high; ++i)
         if (kind(i) && parent(i) == n) return BUSY;
     struct inode old;
     unsigned block = slot(n)->inode.block;
