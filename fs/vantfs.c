@@ -119,11 +119,78 @@ static int mark(unsigned b, int take)
     return 1;
 }
 
+// Clean sectors only. Mount validation must always observe the device.
+enum { PER_PAGE = PAGE_SIZE / SECTOR, CACHE_PAGES = 4, LINES = CACHE_PAGES * PER_PAGE };
+static unsigned char *buffers[CACHE_PAGES];
+static struct ref tags[LINES];
+static struct cache_stats stats;
+static unsigned hand, recent;
+_Static_assert(LINES <= 32, "clock bitmap");
+
+struct cache_stats vantfs_cache_stats(void) { return stats; }
+
+static void release_buffers(void)
+{
+    while (stats.pages) page_free(buffers[--stats.pages]);
+    memset(tags,0,sizeof tags);
+    hand = recent = 0;
+}
+
+void vantfs_cache_clear(int enabled)
+{
+    release_buffers();
+    stats = (struct cache_stats){.enabled = enabled};
+}
+
+static void *sector_buffer(unsigned i)
+{
+    return buffers[i/PER_PAGE] + (i%PER_PAGE)*SECTOR;
+}
+
+static void remember(struct ref r, const void *data)
+{
+    unsigned n = stats.pages * PER_PAGE;
+    unsigned i = 0;
+    while (i < n && tags[i].block) ++i;
+    if (i == n && stats.pages < CACHE_PAGES && free_pages() > 16) {
+        void *p = page_alloc();
+        if (p) {
+            buffers[stats.pages++] = p;
+            n += PER_PAGE;
+        }
+    }
+    if (!n) return;
+    if (i == n) {
+        // Clock gives recently reused sectors a second chance.
+        while (recent & (1u << hand)) {
+            recent &= ~(1u << hand);
+            hand = (hand+1)%n;
+        }
+        i = hand;
+        hand = (hand+1)%n;
+        ++stats.evictions;
+    }
+    memcpy(sector_buffer(i),data,SECTOR);
+    tags[i] = r;
+    recent &= ~(1u << i);
+}
+
 static int load(struct ref r, void *data)
 {
     if (r.block < 2 || r.block >= root.sectors) return 0;
+    for (unsigned i = 0; i < stats.pages*PER_PAGE; ++i) {
+        if (tags[i].block != r.block) continue;
+        if (tags[i].crc != r.crc) return 0;
+        memcpy(data,sector_buffer(i),SECTOR);
+        recent |= 1u << i;
+        ++stats.hits;
+        return 1;
+    }
+    ++stats.misses;
     if (!disk->read(r.block,data)) { device_error = 1; return 0; }
-    return r.crc == crc32(data,SECTOR);
+    if (r.crc != crc32(data,SECTOR)) return 0;
+    if (stats.enabled) remember(r,data);
+    return 1;
 }
 
 static unsigned bucket(unsigned dir, unsigned key)
@@ -393,6 +460,9 @@ static int stage(struct transaction *tx, struct ref *r, const void *data)
     tx->retired[tx->used++] = r->block;
     r->block = cursor;
     r->crc = crc32(data,SECTOR);
+    // A failed device write can also modify part of a recycled sector.
+    for (unsigned i = 0; i < stats.pages*PER_PAGE; ++i)
+        if (tags[i].block == cursor) tags[i].block = 0;
     return disk->write(cursor,data) ? 0 : IO_ERROR;
 }
 
@@ -751,6 +821,7 @@ static int remove_node(unsigned n)
     mark(block,0);
     if (old.long_name.block) mark(old.long_name.block,0);
     if (!tree(&old,0)) readonly = 1;
+    if (!count) release_buffers();
     return 0;
 }
 
@@ -768,6 +839,7 @@ static const struct fs_ops ops = {
 
 const struct fs_ops *vantfs_mount(const struct block *dev)
 {
+    vantfs_cache_clear(0);
     reset();
     disk = dev;
     if (dev->sectors < 8 || dev->sectors > MAP_BITS*MAPS) return 0;
@@ -784,7 +856,10 @@ const struct fs_ops *vantfs_mount(const struct block *dev)
     readonly = !ok[bank^1];
     for (unsigned i = 0; i < 2 && ok[bank]; ++i) {
         memcpy(&root,&h[bank],SECTOR);
-        if (validate()) return &ops;
+        if (validate()) {
+            vantfs_cache_clear(1);
+            return &ops;
+        }
         reset();
         if (device_error) break;
         bank ^= 1;

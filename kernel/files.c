@@ -1,4 +1,5 @@
 #include "tasks.h"
+#include "hardware.h"
 #include "vfs.h"
 #include "trap.h"
 #include "console.h"
@@ -67,11 +68,65 @@ static int show_stat(const char *path)
     return 0;
 }
 
+static unsigned long timestamp(void)
+{
+    unsigned long t;
+    __asm__ volatile ("rdtime %0" : "=r"(t) :: "memory");
+    return t;
+}
+
+// Keep UART and command parsing outside the measured interval.
+static int benchmark(const char *path)
+{
+    struct files files;
+    vfs_init_files(&files);
+    char buf[SECTOR];
+    unsigned total = 0;
+    unsigned long start = timestamp();
+    for (unsigned pass = 0; pass < 16; ++pass) {
+        int fd = vfs_open(&files,path,0);
+        if (fd < 0) return fd;
+        int rc = 0;
+        for (unsigned i = 0; i < 128; ++i) {
+            rc = vfs_read(&files,fd,buf,sizeof buf);
+            if (rc <= 0) break;
+            total += rc;
+        }
+        vfs_close(&files,fd);
+        if (rc < 0) return rc;
+    }
+    unsigned long elapsed = timestamp()-start;
+    count(total); print(" bytes in ");
+    count(elapsed); print(" ticks at "); count(timer_frequency()); print(" Hz\n");
+    return 0;
+}
+
+static int cache_command(const char *arg)
+{
+    struct fs_info info;
+    int rc = vfs_info(&info);
+    if (rc < 0) return rc;
+    if (*arg) {
+        if (vfs_actor().uid) return DENIED;
+        if (!equal(arg,"on") && !equal(arg,"off") && !equal(arg,"clear")) return BAD_PATH;
+        vantfs_cache_clear(equal(arg,"clear") ? !!vantfs_cache_stats().enabled : equal(arg,"on"));
+    }
+    struct cache_stats s = vantfs_cache_stats();
+    print(s.enabled ? "on" : "off");
+    print(" pages "); count(s.pages);
+    print(" hits "); count(s.hits);
+    print(" misses "); count(s.misses);
+    print(" evictions "); count(s.evictions); print("\n");
+    return 0;
+}
+
 enum { UNKNOWN_COMMAND = -100 };
 static int command(char *line)
 {
     char *cmd = token(&line);
     char *path = token(&line);
+    if (equal(cmd,"cache")) return *line ? BAD_PATH : cache_command(path);
+    if (equal(cmd,"bench")) return *line || !*path ? BAD_PATH : benchmark(path);
     if (equal(cmd,"id")) {
         if (*path) return BAD_PATH;
         struct identity id = vfs_actor();

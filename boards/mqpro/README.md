@@ -45,7 +45,7 @@ booti ${kernel_addr_r} - ${fdt_addr_r}
 
 U-Boot должен разместить ядро на 2 МиБ выше начала RAM (0x40000000). Ядро ожидает номер потока 0 в a0 и указатель на DTB в a1. Для таймера используется частота из DTB с резервным значением 24 МГц, для UART0 — адрес 0x02500000 и шаг регистров 4 байта.
 
-Успешный запуск начинается со строки `Vantcore 0.6.4 | RV64 | MangoPi MQ-Pro`. Примерно через секунду после `Breakpoint resumed` ожидаются `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable` и `vantcore>`. Драйвер microSD ядра ещё не реализован. U-Boot читает карту только на этапе загрузки. Команды выше не меняют сохранённое окружение U-Boot.
+Успешный запуск начинается со строки `Vantcore 0.6.5 | RV64 | MangoPi MQ-Pro`. Примерно через секунду после `Breakpoint resumed` ожидаются `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable` и `vantcore>`. Драйвер microSD ядра ещё не реализован. U-Boot читает карту только на этапе загрузки. Команды выше не меняют сохранённое окружение U-Boot.
 
 ## Первая проверка на плате
 

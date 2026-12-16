@@ -43,6 +43,12 @@ struct fs_ops {
     int (*read)(unsigned node, unsigned offset, void *dst, unsigned len);
     int (*write)(unsigned node, unsigned offset, const void *src, unsigned len, int truncate);
 };
+struct cache_stats {
+    unsigned long hits, misses, evictions;
+    unsigned pages, enabled;
+};
+struct cache_stats vantfs_cache_stats(void);
+void vantfs_cache_clear(int enabled);
 const struct fs_ops *vantfs_mount(const struct block *disk);
 int vfs_mount(const struct fs_ops *ops);
 struct identity vfs_actor(void);

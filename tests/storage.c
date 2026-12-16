@@ -29,10 +29,16 @@ int page_free(void *p)
     return 1;
 }
 
+static unsigned reads, corrupt_read;
+static unsigned long spare = 256;
+unsigned long free_pages(void) { return spare; }
+
 static int read_block(unsigned long b, void *p)
 {
     assert(b < BLOCKS);
+    ++reads;
     memcpy(p,media+b*SECTOR,SECTOR);
+    if (corrupt_read) ((unsigned char *)p)[0] ^= 1;
     return 1;
 }
 
@@ -72,6 +78,44 @@ static void verify(unsigned n, const void *data, unsigned len)
     assert(file_size(n) == (int)len);
     assert(fs->read(n,0,result,len+1) == (int)len);
     assert(!memcmp(result,data,len));
+}
+
+static void cache_checks(void)
+{
+    memcpy(snapshot,media,BYTES);
+    memset(model,0xa5,PAGE_SIZE);
+    int n = fs->create(0,"sample",FILE_NODE,model,PAGE_SIZE,(struct identity){0});
+    assert(n == 1);
+    mount_disk();
+    assert(!vantfs_cache_stats().pages && !vantfs_cache_stats().misses);
+    corrupt_read = 1;
+    assert(fs->read(n,0,result,1) == IO_ERROR);
+    assert(!vantfs_cache_stats().pages);
+    corrupt_read = 0;
+    spare = 16;
+    verify(n,model,PAGE_SIZE);
+    assert(!vantfs_cache_stats().pages);
+    spare = 256;
+    reads = 0;
+    verify(n,model,PAGE_SIZE);
+    assert(reads == 9 && vantfs_cache_stats().pages == 2);
+    verify(n,model,PAGE_SIZE);
+    assert(reads == 9 && vantfs_cache_stats().hits);
+    for (unsigned i = 1; i < 6; ++i) {
+        memset(model+i*PAGE_SIZE,i,PAGE_SIZE);
+        assert(fs->write(n,i*PAGE_SIZE,model+i*PAGE_SIZE,PAGE_SIZE,0) == PAGE_SIZE);
+    }
+    verify(n,model,6*PAGE_SIZE);
+    assert(vantfs_cache_stats().pages == 4 && vantfs_cache_stats().evictions);
+    vantfs_cache_clear(0);
+    assert(pages == 2);
+    verify(n,model,6*PAGE_SIZE);
+    assert(!vantfs_cache_stats().hits && !vantfs_cache_stats().pages);
+    memcpy(media,snapshot,BYTES);
+    mount_disk();
+    assert(pages == 1 && vantfs_cache_stats().enabled);
+    memset(model,0,6*PAGE_SIZE);
+    puts("cache hits, pressure, eviction, bypass and remount passed");
 }
 
 static void failures(void)
@@ -180,7 +224,7 @@ static void staged_copy(void)
     assert(vfs_write(&files,fd,model,1024) == 1024);
     vfs_close_all(&files);
     fs->info(&after);
-    assert(before.available == after.available && pages == 2);
+    assert(before.available == after.available && pages == 2 + (int)vantfs_cache_stats().pages);
     assert(fs->lookup(0,"dst") == NOT_FOUND);
 
     // Competing exclusive creations must never overwrite a committed file.
@@ -208,7 +252,7 @@ static void staged_copy(void)
             torn = cuts[j];
             assert(copy_data(len) == IO_ERROR);
             fs->info(&after);
-            assert(pages == 2 && fs->lookup(0,"dst") == NOT_FOUND);
+            assert(pages == 2 + (int)vantfs_cache_stats().pages && fs->lookup(0,"dst") == NOT_FOUND);
             assert(after.degraded || after.available == before.available);
             mount_disk();
             verify(n,"source",6);
@@ -236,7 +280,7 @@ static void density(void)
     assert(fs->lookup(0,"item33") == NOT_FOUND && fs->lookup(0,"moved") == 34);
     assert(!vfs_rename("moved","item33"));
     fs->info(&s);
-    assert(s.available == BLOCKS-2-128-4096-2 && pages == 20);
+    assert(s.available == BLOCKS-2-128-4096-2 && pages == 20 + (int)vantfs_cache_stats().pages);
     mount_disk();
     for (int i = 4095; i >= 0; --i) {
         snprintf(name,sizeof name,"item%d",i);
@@ -483,6 +527,7 @@ int main(int argc, char **argv)
     assert(f && fread(media,1,BYTES,f) == BYTES);
     fclose(f);
     mount_disk();
+    cache_checks();
     failures();
     layouts();
     staged_copy();

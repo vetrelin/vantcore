@@ -1,7 +1,9 @@
 """Integration test: fresh raw disk, separate QEMU processes, no user image."""
 import contextlib
 import pathlib
-import socket
+import queue
+import threading
+import uuid
 import struct
 import subprocess
 import sys
@@ -14,11 +16,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 @contextlib.contextmanager
 def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", dtb=None):
-    listener = socket.create_server(("127.0.0.1", 0))
-    listener.settimeout(10)
+    name = "vantcore-" + uuid.uuid4().hex
+    backend = "pipe:"+name if sys.platform == "win32" else "stdio"
     cmd = ["qemu-system-riscv64", "-M", "virt", "-m", f"{memory}M",
            "-smp", "1", "-bios", "default", "-kernel", kernel,
-           "-display", "none", "-monitor", "none", "-serial", f"tcp:127.0.0.1:{listener.getsockname()[1]}"]
+           "-display", "none", "-monitor", "none", "-serial", backend]
     if dtb:
         cmd += ["-dtb", str(dtb)]
     if disk:
@@ -27,19 +29,45 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
                 "-device", "virtio-blk-device,drive=disk0"]
     with subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, bufsize=0) as vm:
-        serial, _ = listener.accept()
-        listener.close()
-        serial.settimeout(10)
+        # QEMU's Windows stdio backend drops pasted input. Use a private duplex pipe.
+        rx, tx = vm.stdout, vm.stdin
+        if backend != "stdio":
+            try:
+                for _ in range(500):
+                    if vm.poll() is not None:
+                        raise RuntimeError(vm.stdout.read())
+                    try:
+                        rx = tx = open("\\\\.\\pipe\\"+name, "r+b", buffering=0)
+                        break
+                    except FileNotFoundError:
+                        time.sleep(.02)
+                else:
+                    raise TimeoutError(name)
+            except BaseException:
+                vm.kill()
+                raise
+        output = queue.Queue()
+
+        def receive():
+            data = bytearray()
+            while not data.endswith(b"vantcore> "):
+                chunk = rx.read(4096)
+                if not chunk:
+                    break
+                data.extend(chunk)
+            output.put(data)
 
         def run(line=None):
             if line is not None:
-                serial.sendall((line+"\r").encode())
-            data = b""
-            deadline = time.monotonic() + 30
-            while not data.endswith(b"vantcore> "):
-                chunk = serial.recv(4096)
-                assert chunk and time.monotonic() < deadline, (line, data[-700:])
-                data += chunk
+                tx.write((line+"\r").encode())
+            # Windows serial pipes serialize reads and writes on one handle.
+            reader = threading.Thread(target=receive, daemon=True)
+            reader.start()
+            try:
+                data = output.get(timeout=30)
+            except queue.Empty:
+                raise TimeoutError(line) from None
+            assert data.endswith(b"vantcore> "), (line, data[-700:])
             text = data.decode().replace("\r", "").removesuffix("vantcore> ")
             if line is None:
                 return text
@@ -50,12 +78,12 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.4 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.5 | RV64 | QEMU virt" in log
             yield run
         finally:
-            serial.close()
             vm.kill()
             vm.wait()
+            rx.close()
 
 
 def create(path):
@@ -301,7 +329,45 @@ def last_sector(tmp):
     fsck(big)
 
 
+def cache_test(tmp):
+    disk = tmp/"cache.img"
+    sys.path.insert(0, str(ROOT/"tools"))
+    from fsck import default_attrs, rebuild, save_new
+    sys.path.pop(0)
+    nodes = {1: (0, 1, b"sample", b"x"*4096, default_attrs(1))}
+    save_new(disk, *rebuild(nodes, 4*1024*1024), nodes)
+    with boot(disk, 8) as run:
+        assert "Permission denied" in run("as 7 7 cache off")
+        assert "Invalid" in run("cache wrong")
+        assert "Not found" in run("bench missing")
+        samples = {"off": [], "on": []}
+        for mode in ("off", "on") * 5:
+            assert "pages 0 hits 0 misses 0" in run("cache "+mode)
+            sample = run("bench sample")
+            assert sample.startswith("65536 bytes in "), sample
+            stats = run("cache")
+            _, _, _, ticks, _, _, hz, _ = sample.split()
+            samples[mode].append(int(ticks)/int(hz))
+            print(mode, sample.strip(), stats.strip(), flush=True)
+            if mode == "on":
+                assert "on pages 2 hits 279 misses 9 evictions 0" in stats, stats
+                run("bench sample")
+                assert " misses 9 " in run("cache")
+            else:
+                assert "off pages 0 hits 0 misses 288 evictions 0" in stats, stats
+        for mode, times in samples.items():
+            seconds = sorted(times)[2]
+            print(f"{mode}: median {seconds*1000:.3f} ms, {1/16/seconds:.2f} MiB/s")
+        assert "In use    11 pages" in run("fetch")
+        assert "on pages 0 hits 0 misses 0" in run("cache clear")
+        assert "In use    9 pages" in run("fetch")
+        assert not run("write sample replaced")
+        assert run("cat sample") == "replaced\n"
+    fsck(disk)
+
+
 def check(tmp):
+    cache_test(tmp)
     last_sector(tmp)
     hardware(tmp)
     big = tmp/"big.img"
@@ -355,6 +421,7 @@ def check(tmp):
         assert not run("write copy first")
         assert not run("write copy second")
         assert run("cat copy") == "second\n"
+        assert "pages 0 " in run("cache clear")
         info = run("fetch")
         assert "RAM       128 MiB" in info and "In use    9 pages" in info, info
         print(info)
@@ -434,4 +501,7 @@ def check(tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        check(pathlib.Path(tmp))
+        if sys.argv[1:] == ["--cache"]:
+            cache_test(pathlib.Path(tmp))
+        else:
+            check(pathlib.Path(tmp))

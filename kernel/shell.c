@@ -49,6 +49,8 @@ void shell(unsigned long hart)
                 "readlink path     Print a link target\n"
                 "id                Show numeric UID and GID\n"
                 "as uid gid cmd    Test one file command (except cd)\n"
+                "cache [on|off|clear]   Read cache statistics or reset\n"
+                "bench path   Read first 64 KiB 16 times\n"
                 "df     Filesystem usage\n"
                 "demo   Run two user tasks\nfetch  System information\n"
                 "clear  Clear screen\nhelp   List commands\n");
