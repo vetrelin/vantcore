@@ -51,6 +51,8 @@ After the second read, `hits` should increase while `misses` stays the same. Wai
 
 ## How to contribute
 
+See the [contributing guide](CONTRIBUTING.md) for build instructions, tests, and how to submit a patch or add support for a board.
+
 If you have a MangoPi MQ-Pro, try [booting Vantcore on your board](boards/mqpro/README.md) and [report the result in GitHub Issues](https://github.com/vetrelin/vantcore/issues/new?template=board-test.md). If you have ported the kernel to another RISC-V board, we would like to hear about that too.
 
 Successful boots and failed attempts are both useful. Include the board model and revision, the kernel version, and how you booted it. Attach the UART log if available. These reports help us keep the compatibility table accurate and identify what each board still needs.
