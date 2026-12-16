@@ -17,18 +17,24 @@ $(eval $(call board,vantcore-mqpro,mqpro))
 %.Image: %.elf
 	$(CROSS)objcopy -O binary --set-section-flags .stack=alloc,load,contents,data $< $@
 
-# A new image starts with two identical empty catalogs. Never truncate an existing image.
-vantcore.img:
+PYTHON ?= python3
 ifeq ($(OS),Windows_NT)
-	powershell.exe -NoProfile -Command "$$f=[IO.File]::Open('vantcore.img','CreateNew'); try { $$f.SetLength(4194304); foreach ($$p in 0,4096) { $$f.Position=$$p; $$f.Write([Text.Encoding]::ASCII.GetBytes('VFS1'),0,4) } } finally { $$f.Dispose() }"
-else
-	python3 tools/mkfs.py $@
+ifneq ($(wildcard C:/msys64/mingw64/bin/python3.exe),)
+PYTHON = C:/msys64/mingw64/bin/python3.exe
+endif
 endif
 
+vantcore-v2.img:
+	$(PYTHON) tools/mkfs.py $@
+
 QEMU = qemu-system-riscv64 -M virt -m 128M -smp 1 -bios default -nographic
-run: vantcore.elf vantcore.img
-	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
+run: vantcore.elf vantcore-v2.img
+	$(QEMU) -kernel $< -global virtio-mmio.force-legacy=false -drive file=vantcore-v2.img,if=none,format=raw,id=disk0 -device virtio-blk-device,drive=disk0
 
 .PHONY: test
 test: vantcore.Image mqpro
-	python3 tests/fs.py
+	$(PYTHON) tests/fs.py
+
+.PHONY: test-storage
+test-storage:
+	$(PYTHON) tests/storage.py

@@ -24,10 +24,27 @@ static void emit(const char *name, int type)
     print(type == DIR_NODE ? "/\n" : "\n");
 }
 
+static void count(unsigned n)
+{
+    if (n >= 10) count(n / 10);
+    console_putc('0' + n % 10);
+}
+
 static int command(char *line)
 {
     char *cmd = token(&line);
     char *path = token(&line);
+    if (equal(cmd,"df")) {
+        if (*path) return BAD_PATH;
+        struct fs_info s;
+        int rc = vfs_info(&s);
+        if (rc < 0) return rc;
+        print("VantFS v2  generation "); count(s.generation);
+        print(s.degraded ? "  read-only\n" : "\n");
+        count(s.available); print("/"); count(s.sectors); print(" sectors free (512 B)\n");
+        count(s.nodes); print("/"); count(s.limit); print(" nodes used\n");
+        return 0;
+    }
     int append = equal(cmd,"append");
     if (append || equal(cmd,"write")) {
         unsigned len = 0;
@@ -49,7 +66,7 @@ static int command(char *line)
     if (equal(cmd,"cd")) return vfs_cd(*path ? path : "/");
     if (equal(cmd,"mkdir")) return vfs_mkdir(path);
     int cat = equal(cmd,"cat");
-    if (!cat && !equal(cmd,"touch")) return -11;
+    if (!cat && !equal(cmd,"touch")) return -12;
     struct files files;
     for (unsigned i = 0; i < 8; ++i) files.slot[i].node = 0;
     int fd = vfs_open(&files,path,cat ? 0 : OPEN_CREATE);
@@ -73,11 +90,12 @@ int vfs_command(char *line)
     static const char *const errors[] = {
         "", "No filesystem mounted", "Not found", "Invalid path or arguments",
         "Not a directory", "Is a directory", "Already exists", "No space",
-        "Disk I/O error", "Bad descriptor", "Directory busy or not empty"
+        "Disk I/O error", "Bad descriptor", "Directory busy or not empty",
+        "Filesystem is read-only"
     };
     int rc = command(line);
-    if (rc == -11) return 0;
-    if (rc < BUSY) rc = IO_ERROR;
+    if (rc == -12) return 0;
+    if (rc < READ_ONLY) rc = IO_ERROR;
     if (rc < 0) { print(errors[-rc]); print("\n"); }
     return 1;
 }

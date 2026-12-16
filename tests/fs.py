@@ -1,12 +1,11 @@
 """Integration test: fresh raw disk, separate QEMU processes, no user image."""
 import contextlib
 import pathlib
-import queue
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -14,36 +13,30 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 @contextlib.contextmanager
 def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /"):
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(10)
     cmd = ["qemu-system-riscv64", "-M", "virt", "-m", f"{memory}M",
            "-smp", "1", "-bios", "default", "-kernel", kernel,
-           "-display", "none", "-monitor", "none", "-serial", "stdio"]
+           "-display", "none", "-monitor", "none", "-serial", f"tcp:127.0.0.1:{listener.getsockname()[1]}"]
     if disk:
         cmd += ["-global", "virtio-mmio.force-legacy=false",
                 "-drive", f"file={disk},format=raw,if=none,id=disk0",
                 "-device", "virtio-blk-device,drive=disk0"]
     with subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, bufsize=0) as vm:
-        output = queue.Queue()
-
-        def reader():
-            while data := vm.stdout.read(4096):
-                output.put(data)
-
-        threading.Thread(target=reader, daemon=True).start()
+        serial, _ = listener.accept()
+        listener.close()
+        serial.settimeout(10)
 
         def run(line=None):
             if line is not None:
-                for ch in line + "\r":
-                    vm.stdin.write(ch.encode())
-                    if sys.platform == "win32":
-                        time.sleep(.015)
+                serial.sendall((line+"\r").encode())
             data = b""
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
             while not data.endswith(b"vantcore> "):
-                try:
-                    data += output.get(timeout=max(0, deadline-time.monotonic()))
-                except queue.Empty:
-                    raise AssertionError((line, data[-700:]))
+                chunk = serial.recv(4096)
+                assert chunk and time.monotonic() < deadline, (line, data[-700:])
+                data += chunk
             text = data.decode().replace("\r", "").removesuffix("vantcore> ")
             if line is None:
                 return text
@@ -54,14 +47,47 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /"):
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
+            assert "Vantcore 0.6.1 | RV64 | QEMU virt" in log
             yield run
         finally:
+            serial.close()
             vm.kill()
             vm.wait()
 
 
 def create(path):
     subprocess.run([sys.executable, ROOT/"tools/mkfs.py", path], check=True)
+
+
+def fsck(src, *options, succeeds=True):
+    proc = subprocess.run([sys.executable, ROOT/"tools/fsck.py", src, *options],
+                          capture_output=True, text=True)
+    assert (proc.returncode == 0) == succeeds, (proc.stdout, proc.stderr)
+    return proc.stdout
+
+
+def migrate(tmp):
+    old, new = tmp/"v1.img", tmp/"v2.img"
+    content = b"legacy contents\n"*2100
+    catalog = bytearray(4096)
+    catalog[:4] = b"VFS1"
+    struct.pack_into("<4I48s", catalog, 64, 2, 0, 0, 0, b"folder")
+    struct.pack_into("<4I48s", catalog, 128, 1, 1, 16, len(content), b"message")
+    h = 0
+    for byte in catalog[8:]:
+        h = ((h ^ byte) * 16777619) & 0xffffffff
+    struct.pack_into("<I", catalog, 4, h)
+    raw = bytes(catalog*2) + content.ljust(512*100, b"\0")
+    old.write_bytes(raw)
+    fsck(old, "--copy", new)
+    assert old.read_bytes() == raw
+    saved = new.read_bytes()
+    fsck(old, "--copy", new, succeeds=False)
+    assert saved == new.read_bytes()
+    with boot(new) as run:
+        assert run("cat folder/message") == content.decode()
+        assert not run("write folder/message updated")
+    fsck(new)
 
 
 def check(tmp):
@@ -83,7 +109,12 @@ def check(tmp):
         assert not run("cp note /copy")
         assert "Already exists" in run("cp note /copy")
         assert "Not a directory" in run("cd note")
-        assert "Invalid" in run("touch " + "x"*48)
+        long = "x"*255
+        assert not run("write " + long + " long")
+        assert "Invalid" in run("touch " + long + "x")
+        assert run("cat " + long) == "long\n"
+        assert not run("rm " + long)
+        assert "Is a directory" in run("write / nope")
         assert "Not found" in run("cat ../missing")
         assert not run("cd ..")
         assert "docs/" in run("ls")
@@ -96,41 +127,70 @@ def check(tmp):
         assert not run("write copy second")
         assert run("cat copy") == "second\n"
         info = run("fetch")
-        assert "RAM       128 MiB" in info and "In use    8 pages" in info, info
+        assert "RAM       128 MiB" in info and "In use    9 pages" in info, info
         print(info)
     with boot(disk, 512) as run:
         assert run("cat copy") == "second\n"
         assert run("ls") == "copy\n"
         assert "Both tasks exited" in run("demo")
         print(run("fetch"))
+        print(run("df"))
+    fsck(disk)
     raw = bytearray(disk.read_bytes())
-    latest = max((0,4096), key=lambda i: struct.unpack_from("<I",raw,i+8)[0])
+    latest = max((0,512), key=lambda i: struct.unpack_from("<I",raw,i+8)[0])
     raw[latest+128] ^= 1
     disk.write_bytes(raw)
     with boot(disk) as run:
         assert run("cat copy") == "first\n"
-    raw[4096-latest+128] ^= 1
+        assert "read-only" in run("df")
+        assert "read-only" in run("write copy nope")
+    assert disk.read_bytes() == raw
+    raw[512-latest+128] ^= 1
     disk.write_bytes(raw)
+    fsck(disk, succeeds=False)
     with boot(disk, status="Disk: invalid VantFS") as run:
         assert "No filesystem" in run("touch x")
     assert disk.read_bytes() == raw
     with boot(None, status="Disk: unavailable") as run:
         assert "No filesystem" in run("ls")
     small = tmp/"small.img"
-    create(small)
-    with small.open("r+b") as f:
-        f.truncate(17*512)
+    subprocess.run([sys.executable, ROOT/"tools/mkfs.py", small, "--sectors", "8"], check=True)
     with boot(small) as run:
         assert not run("write a kept")
         assert "No space" in run("write a replaced")
+        assert "No space" in run("write b new")
+        assert "Not found" in run("cat b")
         assert run("cat a") == "kept\n"
     with boot(small) as run:
         assert run("cat a") == "kept\n"
-        for i in range(62):
+        assert not run("rm a")
+        assert not run("write b reused")
+    large = tmp/"many.img"
+    create(large)
+    with boot(large) as run:
+        for i in range(70):
             assert not run(f"touch f{i}")
-        assert "No space" in run("touch extra")
-        assert not run("rm f0")
-        assert not run("touch extra")
+        assert "70/1920" in run("df")
+        assert not run("write f69 old-data")
+        assert not run("write f69 new-data")
+    with boot(large) as run:
+        assert run("cat f69") == "new-data\n"
+        assert len(run("ls").splitlines()) == 70
+    raw = bytearray(large.read_bytes())
+    raw[raw.index(b"new-data")] ^= 1
+    large.write_bytes(raw)
+    with boot(large) as run:
+        assert "read-only" in run("df")
+        assert run("cat f69") == "old-data\n"
+    assert large.read_bytes() == raw
+    assert "bad CRC" in fsck(large, succeeds=False)
+    recovered = tmp/"recovered.img"
+    fsck(large, "--copy", recovered)
+    fsck(recovered)
+    with boot(recovered) as run:
+        assert run("cat f69") == "old-data\n"
+        assert not run("write f69 repaired")
+    migrate(tmp)
     print("VantFS tests passed")
 
 

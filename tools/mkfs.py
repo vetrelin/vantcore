@@ -1,8 +1,23 @@
-"""Create a new, empty 4 MiB VantFS v1 disk. Never overwrite an existing file."""
-import sys
+"""Create a new VantFS v2 volume without opening existing files for writing."""
+import argparse
+import struct
+import zlib
 
-with open(sys.argv[1], "xb") as disk:
-    disk.truncate(4 * 1024 * 1024)
-    for position in (0, 4096):
-        disk.seek(position)
-        disk.write(b"VFS1")
+
+def format_disk(path, sectors):
+    if not 8 <= sectors <= 131072:
+        raise ValueError("VantFS v2 needs 8..131072 sectors")
+    root = bytearray(512)
+    struct.pack_into("<4sIII", root, 0, b"VFS2", 0, 0, sectors)
+    struct.pack_into("<I", root, 4, zlib.crc32(root))
+    with open(path, "xb") as disk:
+        disk.truncate(sectors * 512)
+        disk.write(root * 2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path")
+    parser.add_argument("--sectors", type=int, default=8192)
+    args = parser.parse_args()
+    format_disk(args.path, args.sectors)

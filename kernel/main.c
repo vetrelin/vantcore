@@ -57,6 +57,11 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     const struct block *disk = board_disk();
     if (!disk) print("Disk: unavailable\n");
     else if (!vfs_mount(vantfs_mount(disk))) print("Disk: invalid VantFS\n");
-    else print("VantFS mounted at /\n");
+    else {
+        struct fs_info info;
+        vfs_info(&info);
+        print("VantFS mounted at /\n");
+        if (info.degraded) print("VantFS: recovery mode (read-only)\n");
+    }
     shell(hart);
 }

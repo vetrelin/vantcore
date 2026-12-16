@@ -41,6 +41,7 @@ void shell(unsigned long hart)
                 "cp src dst        Copy to a new file\n"
                 "rm path           Remove a file\n"
                 "rmdir path        Remove an empty directory\n"
+                "df     Filesystem usage\n"
                 "demo   Run two user tasks\nfetch  System information\n"
                 "clear  Clear screen\nhelp   List commands\n");
             else if (equal(line, "clear")) print("\033[2J\033[H");
