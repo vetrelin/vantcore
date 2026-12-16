@@ -13,12 +13,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 @contextlib.contextmanager
-def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /"):
+def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", dtb=None):
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(10)
     cmd = ["qemu-system-riscv64", "-M", "virt", "-m", f"{memory}M",
            "-smp", "1", "-bios", "default", "-kernel", kernel,
            "-display", "none", "-monitor", "none", "-serial", f"tcp:127.0.0.1:{listener.getsockname()[1]}"]
+    if dtb:
+        cmd += ["-dtb", str(dtb)]
     if disk:
         cmd += ["-global", "virtio-mmio.force-legacy=false",
                 "-drive", f"file={disk},format=raw,if=none,id=disk0",
@@ -48,7 +50,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /"):
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.3 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.3.1 | RV64 | QEMU virt" in log
             yield run
         finally:
             serial.close()
@@ -243,7 +245,25 @@ def upgrade_v3(tmp):
     fsck(new)
 
 
+def hardware(tmp):
+    tree = tmp/"probe.dtb"
+    subprocess.run(["qemu-system-riscv64", "-M", "virt,dumpdtb=probe.dtb",
+                    "-m", "128M", "-smp", "1", "-display", "none"], cwd=tmp, check=True)
+    raw = tree.read_bytes()
+    model = b"riscv-virtio,qemu"
+    assert model in raw
+    tree.write_bytes(raw.replace(model, b"test-board".ljust(len(model), b"\0")))
+    with boot(None, status="Disk: unavailable", dtb=tree) as run:
+        info = run("fetch")
+        assert "Model     test-board" in info and "ISA       rv64" in info, info
+        assert "Harts 1" in info and "Timebase  10000000 Hz" in info
+    tree.write_bytes(raw.replace(model, bytes(len(model))))
+    with boot(None, status="Disk: unavailable", dtb=tree) as run:
+        assert "Model     unknown" in run("fetch")
+
+
 def check(tmp):
+    hardware(tmp)
     disk = tmp/"test.img"
     create(disk)
     lines = [f"{i:02} " + "x"*100 for i in range(13)]

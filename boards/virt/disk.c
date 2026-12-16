@@ -1,3 +1,4 @@
+#include "hardware.h"
 #include "block.h"
 #include "board.h"
 #include "memory.h"
@@ -43,7 +44,7 @@ static int request(unsigned type, u64 sector)
     fence();
     u64 start = clock_now();
     while (q->used.idx == pos) {
-        if (clock_now() - start > 2 * TIMEBASE_HZ) {
+        if (clock_now() - start > 2 * timer_frequency()) {
             REG(0x70) = 0;
             q = 0; // keep the DMA page reserved
             return 0;

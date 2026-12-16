@@ -1,3 +1,4 @@
+#include "hardware.h"
 #include "trap.h"
 #include "board.h"
 #include "console.h"
@@ -40,7 +41,7 @@ static void arm_timer(void)
     }
 }
 
-#define PERIOD (TIMEBASE_HZ / 100)
+#define PERIOD (timer_frequency() / 100)
 
 // Sample the RTC before enabling Sv39. Subsequent reads only need rdtime.
 // Zero means this board supplied no wall clock.
@@ -54,8 +55,8 @@ unsigned long long wall_seconds(void)
     unsigned long now;
     __asm__ volatile ("rdtime %0" : "=r"(now));
     unsigned long delta = now-epoch_ticks;
-    return epoch_ns/1000000000UL + delta/TIMEBASE_HZ +
-        (epoch_ns%1000000000UL + delta%TIMEBASE_HZ*1000000000UL/TIMEBASE_HZ)/1000000000UL;
+    return epoch_ns/1000000000UL + delta/timer_frequency() +
+        (epoch_ns%1000000000UL + delta%timer_frequency()*1000000000UL/timer_frequency())/1000000000UL;
 #else
     return 0;
 #endif

@@ -33,14 +33,14 @@ void kmain(unsigned long hart, const unsigned char *dtb)
     print("hart 0 | BSS OK | DTB magic OK\n");
     test_breakpoint();
     print("Breakpoint resumed\n");
-    timer_start();
-    while (timer_ticks() < 100)
-        __asm__ volatile ("wfi");
-    print("Timer: 100 ticks\n");
     if (!memory_init(dtb)) {
         print("Memory initialization failed\n");
         return;
     }
+    timer_start();
+    while (timer_ticks() < 100)
+        __asm__ volatile ("wfi");
+    print("Timer: 100 ticks\n");
     print("Physical pages: OK\n");
     if (!sv39_init()) {
         print("Sv39 initialization failed\n");

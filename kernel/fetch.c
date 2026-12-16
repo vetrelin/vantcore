@@ -1,3 +1,4 @@
+#include "hardware.h"
 #include "board.h"
 #include "console.h"
 #include "fetch.h"
@@ -43,9 +44,12 @@ void fetch(unsigned long hart)
         switch (i) {
         case 1: print("\033[1;36mVantcore " VERSION "\033[0m"); break;
         case 2: print("---------------------"); break;
-        case 3: print("Target    " BOARD_NAME); break;
-        case 4: print("Arch      RV"); number(__riscv_xlen); break;
-        case 5: print("Hart ID   "); number(hart); break;
+        case 3: print("Model     "); print(*hardware->model ? hardware->model : "unknown"); break;
+        case 4: print("ISA       "); print(*hardware->isa ? hardware->isa : "unknown"); break;
+        case 5: print("Hart ID   "); number(hart);
+            print("  Harts ");
+            if (hardware->harts) number(hardware->harts); else print("unknown");
+            break;
         case 6: print("RAM       ");
             if (ram) { number(ram >> 20); print(" MiB (DTB)"); }
             else print("unknown");
@@ -54,9 +58,11 @@ void fetch(unsigned long hart)
                      (unsigned long)__image_start); print(" B reserved"); break;
         case 8: print("Free      "); number(free_pages()); print(" pages"); break;
         case 9: print("In use    "); number(used_pages()); print(" pages"); break;
-        case 10: print("Timebase  "); number(TIMEBASE_HZ); print(" Hz"); break;
+        case 10: print("Timebase  "); if (hardware->timebase) { number(hardware->timebase); print(" Hz"); }
+            else print("unknown");
+            break;
         case 11: print("Ticks     "); number(timer_ticks()); break;
-        case 12: print("Clock     "); number(now / TIMEBASE_HZ); print(" s"); break;
+        case 12: print("Clock     "); number(now / timer_frequency()); print(" s"); break;
         }
         print("\n");
     }
