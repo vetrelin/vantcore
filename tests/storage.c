@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "memory.h"
+#include "kstring.h"
 
 enum { BLOCKS = 8192, BYTES = SECTOR*BLOCKS };
 static unsigned char media[BYTES], snapshot[BYTES], model[BYTES], result[BYTES];
@@ -13,10 +14,30 @@ static int step, fail, torn, pages;
 static const struct fs_ops *fs;
 
 // vfs_pwd is the only VFS routine using the console.
-void print(const char *s) { (void)s; }
+static char output[6000];
+static unsigned used;
+void print(const char *s)
+{
+    size_t len = strlen(s);
+    assert(used+len < sizeof output);
+    memcpy(output+used,s,len+1);
+    used += len;
+}
+
+extern unsigned vantfs_parent_steps;
+static int allowance = -1;
+static unsigned char held[BLOCKS/8];
+static int capture;
+
+int vantfs_test_retained(unsigned b)
+{
+    return b < BLOCKS && (held[b/8] & (1u << (b%8)));
+}
 
 void *page_alloc(void)
 {
+    if (!allowance) return NULL;
+    if (allowance > 0) --allowance;
     void *p = calloc(1,PAGE_SIZE);
     assert(p);
     ++pages;
@@ -38,6 +59,7 @@ static int read_block(unsigned long b, void *p)
 {
     assert(b < BLOCKS);
     ++reads;
+    if (capture && b >= 2) held[b/8] |= 1u << (b%8);
     memcpy(p,media+b*SECTOR,SECTOR);
     if (corrupt_read) ((unsigned char *)p)[0] ^= 1;
     return 1;
@@ -60,7 +82,7 @@ static void record(unsigned long block, const void *data)
 
 static int write_block(unsigned long b, const void *p)
 {
-    assert(b < BLOCKS);
+    assert(b < BLOCKS && !vantfs_test_retained(b));
     if (++step == fail) {
         memcpy(media+b*SECTOR,p,torn);
         return 0;
@@ -749,6 +771,199 @@ static void maximum_file(const char *path)
     puts("v6 1 GiB file, last byte and overflow rejection passed");
 }
 
+static unsigned char empty[2*SECTOR];
+
+static void put32(unsigned char *dst, unsigned value)
+{
+    memcpy(dst,&value,4);
+}
+
+static void roots(unsigned char *header, unsigned sectors)
+{
+    put32(header+12,sectors);
+    put32(header+4,0);
+    put32(header+4,crc32_update(0,header,SECTOR));
+    memcpy(header+SECTOR,header,SECTOR);
+}
+
+static void bad_parents(void)
+{
+    assert(!vfs_mkdir("a") && !vfs_mkdir("a/b"));
+    assert(vfs_store("file","x",1,0) == 1);
+    memcpy(snapshot,media,BYTES);
+    // Three commits put the newest root in bank 1. Keep both CRCs valid.
+    unsigned block;
+    memcpy(&block,snapshot+SECTOR+32,4);
+    assert(block >= 2 && block < BLOCKS);
+    unsigned char *group = media+block*SECTOR;
+    unsigned short invalid[] = {1,2,3,4,65535};
+    for (unsigned i = 0; i < sizeof invalid/sizeof invalid[0]; ++i) {
+        memcpy(media,snapshot+SECTOR,SECTOR);
+        memcpy(group,&invalid[i],2);
+        put32(media+36,crc32_update(0,group,SECTOR));
+        roots(media,BLOCKS);
+        assert(!vantfs_mount(&dev) && !pages);
+    }
+    memcpy(media,empty,sizeof empty);
+    mount_disk();
+    assert(!vfs_mkdir("child") && !vfs_mkdir("parent"));
+    assert(!vfs_rename("child","parent/child"));
+    mount_disk();
+    assert(!vfs_cd("parent/child") && vantfs_parent_steps == 2);
+    memcpy(media,empty,sizeof empty);
+    mount_disk();
+    puts("forward references accepted, cycles and invalid parents rejected");
+}
+
+static void depth(void)
+{
+    char path[5000], name[] = "a";
+    for (unsigned i = 1; i <= 2200; ++i) {
+        name[0] = 'a'+i%26;
+        int n = fs->create(i-1,name,DIR_NODE,NULL,0,(struct identity){0});
+        assert(n == (int)i);
+        if (i == 256 || i == 512 || i == 1024 || i == 2200) {
+            reads = 0;
+            mount_disk();
+            assert(vantfs_parent_steps == i);
+            printf("%u directories, %u first visits, %u reads, %d resident pages\n",
+                   i,vantfs_parent_steps,reads,pages);
+        }
+    }
+    vantfs_cache_clear(0);
+    for (int i = 1; i <= 2200; ++i) {
+        name[0] = 'a'+i%26;
+        assert(!vfs_cd(name));
+        memcpy(path+2*i-2,"/d\n",4);
+        path[2*i-1] = name[0];
+        if (i == 64 || i == 65 || i == 128 || i == 129 || i == 2200) {
+            int before = pages;
+            used = 0;
+            assert(!vfs_pwd() && !strcmp(output,path) && pages == before);
+        }
+    }
+    corrupt_read = 1;
+    int before = pages;
+    assert(vfs_pwd() == IO_ERROR && pages == before);
+    corrupt_read = 0;
+    used = 0;
+    allowance = 1;
+    assert(vfs_pwd() == FULL && !used && pages == before);
+    memcpy(snapshot,media,BYTES);
+    for (int i = 0; i <= 1; ++i) {
+        allowance = i;
+        assert(!vantfs_mount(&dev) && !pages && !memcmp(snapshot,media,BYTES));
+    }
+    allowance = -1;
+    mount_disk();
+    memcpy(media,empty,sizeof empty);
+    mount_disk();
+    puts("deep pwd, page cleanup and mount allocation failures passed");
+}
+
+// Model a retained root outside the live disk format. Validation reads
+// every reachable sector. The allocator must skip the resulting set even
+// after the live tree has dropped the last reference to a sector.
+static void retained_root(void)
+{
+    struct block disk = dev;
+    disk.sectors = 128;
+    roots(media,disk.sectors);
+    fs = vantfs_mount(&disk);
+    assert(fs);
+    char label[240];
+    memset(label,'q',sizeof label-1);
+    label[sizeof label-1] = 0;
+    for (unsigned i = 0; i < 5*PAGE_SIZE; ++i) model[i] = i*13;
+    assert(fs->create(0,label,FILE_NODE,model,PAGE_SIZE,(struct identity){0}) == 1);
+    for (unsigned i = 1; i < 5; ++i)
+        assert(fs->write(1,i*PAGE_SIZE,model+i*PAGE_SIZE,PAGE_SIZE,0) == PAGE_SIZE);
+    memcpy(snapshot,media,disk.sectors*SECTOR);
+    for (unsigned failure = 0; failure <= 5; ++failure) {
+        memcpy(media,snapshot,disk.sectors*SECTOR);
+        capture = 1;
+        fs = vantfs_mount(&disk);
+        capture = 0;
+        assert(fs && fs->lookup(0,label) == 1);
+        assert(fs->write(1,13,"0123",4,0) == 4);
+        assert(fs->write(1,0,"z",1,1) == 1);
+        assert(!fs->rename_node(1,0,"short") && !fs->remove(1));
+        assert(fs->create(0,"new",FILE_NODE,model,PAGE_SIZE,(struct identity){0}) == 1);
+        // More writes than the device has sectors force allocator wraparound.
+        for (unsigned i = 0; i < 32; ++i)
+            assert(fs->write(1,0,model+i,PAGE_SIZE,1) == PAGE_SIZE);
+        struct fs_info before,after;
+        fs->info(&before);
+        struct pending *pending;
+        assert(!fs->begin(&pending,0,"overflow",(struct identity){0}));
+        int rc;
+        do rc = fs->append(pending,model,PAGE_SIZE); while (rc == PAGE_SIZE);
+        assert(rc == FULL && fs->finish(pending,1) == FULL);
+        fs->info(&after);
+        assert(before.available == after.available && fs->lookup(0,"overflow") == NOT_FOUND);
+        // Inline replacement writes the inode and group, flushes, then
+        // writes the root and flushes again. Fail each boundary in turn.
+        step = 0;
+        fail = failure;
+        assert(fs->write(1,0,"x",1,1) == (failure ? IO_ERROR : 1));
+        assert(step == (failure ? (int)failure : 5));
+        fail = 0;
+        for (unsigned i = 2; i < disk.sectors; ++i)
+            if (vantfs_test_retained(i))
+                assert(!memcmp(media+i*SECTOR,snapshot+i*SECTOR,SECTOR));
+        memset(held,0,sizeof held);
+        // Only restore the two headers. All other sectors stay as written.
+        memcpy(media,snapshot,2*SECTOR);
+        fs = vantfs_mount(&disk);
+        assert(fs && fs->lookup(0,label) == 1);
+        verify(1,model,5*PAGE_SIZE);
+    }
+    memset(model,0,5*PAGE_SIZE);
+    memcpy(media,empty,sizeof empty);
+    mount_disk();
+    puts("retained root model passed reuse, full disk and write/flush failures");
+}
+
+static void contexts(void)
+{
+    vantfs_unmount_all();
+    vfs_mount(NULL);
+    roots(media,BLOCKS/2);
+    memcpy(media+BYTES/2,media,2*SECTOR);
+    assert(vfs_add_partition(&dev,1,0,BLOCKS/2));
+    assert(vfs_add_partition(&dev,2,BLOCKS/2,BLOCKS/2));
+    assert(!vfs_mkdir("a") && !vfs_mkdir("/p2/a"));
+    assert(vfs_store("a/n","X",1,0) == 1 && vfs_store("/p2/a/n","Y",1,0) == 1);
+    assert(!vfs_chmod("a/n",0600));
+    struct files a,b;
+    vfs_init_files(&a);
+    vfs_set_actor((struct identity){7,8});
+    vfs_init_files(&b);
+    vfs_set_actor((struct identity){0});
+    assert(!vfs_chdir(&a,"a") && !vfs_chdir(&b,"/p2/a"));
+    assert(vfs_open(&b,"/a/n",0) == DENIED);
+    int x = vfs_open(&a,"n",0), y = vfs_open(&b,"n",0);
+    char c;
+    assert(x == 3 && y == 3 && vfs_remove("a/n",0) == BUSY);
+    assert(vfs_read(&a,x,&c,1) == 1 && c == 'X');
+    assert(vfs_read(&b,y,&c,1) == 1 && c == 'Y');
+    assert(!vfs_close(&a,x) && !vfs_remove("a/n",0));
+    assert(vfs_store("a/n","Z",1,0) == 1 && vfs_read(&a,x,&c,1) == BAD_FD);
+    assert(!vfs_remove("a/n",0) && vfs_remove("a",1) == BUSY);
+    assert(!vfs_chdir(&a,"/"));
+    assert(vfs_open(&a,"a/temp",STAGED) == 3);
+    assert(vfs_remove("a",1) == BUSY);
+    vfs_close_all(&a);
+    assert(!vfs_remove("a",1) && vfs_remove("/p2/a/n",0) == BUSY);
+    vfs_close_all(&b);
+    assert(!vfs_remove("/p2/a/n",0) && !vfs_remove("/p2/a",1));
+    vantfs_unmount_all();
+    assert(!pages);
+    memcpy(media,empty,sizeof empty);
+    mount_disk();
+    puts("independent volumes, identities, directory pins and descriptor reuse passed");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 4);
@@ -760,6 +975,11 @@ int main(int argc, char **argv)
     for (unsigned j = 0; j < 10000; ++j) mount_disk();
     printf("10000 empty mounts: %.3f s, %d pages\n",
            (double)(clock()-start)/CLOCKS_PER_SEC,pages);
+    memcpy(empty,media,sizeof empty);
+    bad_parents();
+    depth();
+    contexts();
+    retained_root();
     cache_checks();
     repeated_writes();
     failures();

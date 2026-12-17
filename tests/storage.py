@@ -9,7 +9,22 @@ import zlib
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root/"tools"))
-from fsck import default_attrs, rebuild
+from fsck import default_attrs, rebuild, validate
+
+
+def check_parents():
+    def directory(parent):
+        return parent, 2, b"d", b"", default_attrs(2)
+
+    validate({i: directory(i-1) for i in range(2200, 0, -1)})
+    for nodes in ({1: directory(2), 2: directory(1)}, {1: directory(2)},
+                  {1: (0, 1, b"f", b"", default_attrs(1)), 2: directory(1)}):
+        try:
+            validate(nodes)
+        except ValueError as error:
+            assert "ancestry" in str(error)
+        else:
+            raise AssertionError("invalid ancestry accepted")
 
 
 def large_fixture(path):
@@ -56,12 +71,13 @@ def maximum_file(path):
     path.write_bytes(image)
 
 
+check_parents()
 with tempfile.TemporaryDirectory() as tmp:
     exe = pathlib.Path(tmp)/"storage.exe"
     disk = pathlib.Path(tmp)/"empty.img"
     subprocess.run([sys.executable, root/"tools/mkfs.py", disk], check=True)
     subprocess.run([os.environ.get("HOSTCC", "gcc"), "-std=c11", "-O2",
-                    "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-Iinclude", "tests/storage.c",
+                    "-DVANTFS_TEST", "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-Iinclude", "tests/storage.c",
                     "fs/vantfs.c", "fs/vfs.c", "fs/partition.c", "lib/string.c", "-o", exe], cwd=root, check=True)
     large = pathlib.Path(tmp)/"prefix.bin"
     large_fixture(large)

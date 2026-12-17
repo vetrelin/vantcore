@@ -20,6 +20,7 @@ def default_attrs(kind):
 
 def validate(nodes):
     names = set()
+    checked = set()
     for n, (parent, kind, name, data, attrs) in nodes.items():
         require(kind in (1, 2, 3) and (kind != 2 or not data), "invalid node")
         require(attrs[2] <= 0o777 and attrs[3] == 0, "invalid attributes")
@@ -34,8 +35,11 @@ def validate(nodes):
         while parent:
             require(parent not in seen and parent in nodes and nodes[parent][1] == 2,
                     "invalid directory ancestry")
+            if parent in checked:
+                break
             seen.add(parent)
             parent = nodes[parent][0]
+        checked.update(seen)
 
 
 def v1(image, bank):

@@ -156,6 +156,11 @@ static int mark(unsigned b, int take)
     unsigned char *p = *entry + b%MAP_BITS/8;
     unsigned mask = 1u << (b%8);
     if (!!(*p & mask) == take) return 0;
+#ifdef VANTFS_TEST
+    // A native test can model a second owner without changing either disk format.
+    extern int vantfs_test_retained(unsigned block);
+    if (!take && vantfs_test_retained(b)) return 1;
+#endif
     *p ^= mask;
     if (take) --vol->available;
     else ++vol->available;

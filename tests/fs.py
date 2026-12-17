@@ -20,7 +20,8 @@ PROMPT = re.compile(rb"(?m)^(?:\x1b\[2J\x1b\[H)?((?:\x1b\[[0-9;]*m)?vantcore"
 
 
 @contextlib.contextmanager
-def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", dtb=None):
+def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", dtb=None,
+         boot_timeout=30):
     name = "vantcore-" + uuid.uuid4().hex
     backend = "pipe:"+name if sys.platform == "win32" else "stdio"
     cmd = ["qemu-system-riscv64", "-M", "virt", "-m", f"{memory}M",
@@ -69,7 +70,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             reader = threading.Thread(target=receive, daemon=True)
             reader.start()
             try:
-                data = output.get(timeout=30)
+                data = output.get(timeout=boot_timeout if line is None else 30)
             except queue.Empty:
                 raise TimeoutError(line) from None
             match = PROMPT.search(data)
@@ -461,6 +462,36 @@ def migration_v6(tmp):
     print("v5 to v6 migration, persistence and recovery passed", flush=True)
 
 
+def check_peak(run):
+    info = run("fetch")
+    print(info, flush=True)
+    peak = int(re.search(r"Stack watermark (\d+) B", info)[1])
+    pages = int(re.search(r"Peak allocation (\d+) pages", info)[1])
+    current = int(re.search(r"In use +(\d+) pages", info)[1])
+    assert 0 < peak < 16384 and current <= pages < 2048
+
+
+def third_index(tmp):
+    # Crossing the v5 size limit exercises the deepest v6 edit and read.
+    sys.path.insert(0, str(ROOT/"tools"))
+    from fsck import default_attrs, rebuild, v6
+    sys.path.pop(0)
+    disk = tmp/"third.img"
+    limit = 62 << 20
+    nodes = {1: (0, 1, b"large", b"A"*limit, default_attrs(1))}
+    data, size = rebuild(nodes, 64 << 20, 6)
+    with disk.open("xb") as out:
+        out.write(data)
+        out.truncate(size)
+    del data
+    with boot(disk, 8, boot_timeout=180) as run:
+        assert not run("append large end")
+        assert "1048576" in run("bench large")
+        check_peak(run)
+    generation, files = v6(disk.read_bytes(), 1)
+    assert generation == 1 and files[1][3] == nodes[1][3]+b"end\n"
+
+
 def depth_test(tmp):
     disk = tmp/"deep.img"
     create(disk)
@@ -473,10 +504,7 @@ def depth_test(tmp):
         assert not run("cp note /copy")
         assert run("cat /copy") == "retained\n"
         assert "Both tasks exited" in run("demo")
-        info = run("fetch")
-        print(info, flush=True)
-        peak = int(re.search(r"Stack watermark (\d+) B", info)[1])
-        assert 0 < peak < 16384
+        check_peak(run)
     with boot(disk, 8) as run:
         assert run("cat " + "/d"*129 + "/note") == "retained\n"
     fsck(disk)
@@ -484,6 +512,7 @@ def depth_test(tmp):
 
 def check(tmp):
     depth_test(tmp)
+    third_index(tmp)
     migration_v6(tmp)
     console_test(tmp)
     cache_test(tmp)
