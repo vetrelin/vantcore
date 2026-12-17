@@ -24,7 +24,7 @@ def exercise(tmp, layout):
     with boot(image, 8) as run:
         assert run("mounts") == "p1 /\np2 /p2\np3 /p3\np4 /p4\n"
         assert run("ls /") == "p2/\np3/\np4/\n"
-        assert "In use    14 pages" in run("fetch")
+        assert "In use    10 pages" in run("fetch")
         for i, size in enumerate(sizes, 1):
             assert not run("cd " + ("/" if i == 1 else f"/p{i}"))
             assert f"/{size} sectors free" in run("df")

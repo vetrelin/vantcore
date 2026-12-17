@@ -45,7 +45,7 @@ booti ${kernel_addr_r} - ${fdt_addr_r}
 
 U-Boot should place the kernel 2 MiB above the start of RAM (0x40000000). The kernel expects hart ID 0 in `a0` and a pointer to the DTB in `a1`. The timer uses the frequency from the DTB with a 24 MHz fallback. UART0 uses address 0x02500000 with a register stride of 4 bytes.
 
-A successful boot starts with `Vantcore 0.6.7 | RV64 | MangoPi MQ-Pro`. About a second after `Breakpoint resumed`, expect `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable`, and `vantcore>`. The kernel has no microSD driver yet. U-Boot reads the card only during boot. The commands above leave the saved U-Boot environment unchanged.
+A successful boot starts with `Vantcore 0.6.8 | RV64 | MangoPi MQ-Pro`. About a second after `Breakpoint resumed`, expect `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable`, and `vantcore>`. The kernel has no microSD driver yet. U-Boot reads the card only during boot. The commands above leave the saved U-Boot environment unchanged.
 
 ## First checks on the board
 

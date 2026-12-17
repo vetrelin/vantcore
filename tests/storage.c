@@ -2,6 +2,7 @@
 #include "vfs.h"
 #include <assert.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "memory.h"
@@ -134,9 +135,35 @@ static void cache_checks(void)
     assert(!vantfs_cache_stats().hits && !vantfs_cache_stats().pages);
     memcpy(media,snapshot,BYTES);
     mount_disk();
-    assert(pages == 1 && vantfs_cache_stats().enabled);
+    assert(!pages && vantfs_cache_stats().enabled);
     memset(model,0,6*PAGE_SIZE);
     puts("cache hits, pressure, eviction, bypass and remount passed");
+}
+
+static void repeated_writes(void)
+{
+    assert(!pages);
+    memset(model,123,5*PAGE_SIZE);
+    int n = fs->create(0,"repeat",FILE_NODE,model,PAGE_SIZE,(struct identity){0});
+    assert(n == 1);
+    for (unsigned size = PAGE_SIZE; size <= 5*PAGE_SIZE; size += PAGE_SIZE) {
+        if (size > PAGE_SIZE)
+            assert(fs->write(n,size-PAGE_SIZE,model+size-PAGE_SIZE,PAGE_SIZE,0) == PAGE_SIZE);
+        if (size != PAGE_SIZE && size != 5*PAGE_SIZE) continue;
+        unsigned off = size-PAGE_SIZE;
+        step = 0;
+        assert(fs->write(n,off,model+off,PAGE_SIZE,0) == PAGE_SIZE);
+        assert(step == 5); // inode, group, root and two flushes
+        model[off+1]++;
+        step = 0;
+        assert(fs->write(n,off,model+off,PAGE_SIZE,0) == PAGE_SIZE);
+        assert(step == (size == PAGE_SIZE ? 6 : 7));
+        mount_disk();
+        verify(n,model,size);
+    }
+    assert(!fs->remove(n));
+    mount_disk();
+    puts("unchanged data and index sectors reused");
 }
 
 static void failures(void)
@@ -478,7 +505,7 @@ static void workload(unsigned initial, int cache)
     mount_disk();
     struct fs_info s;
     fs->info(&s);
-    assert(!s.nodes && s.available == BLOCKS-2 && pages == 1);
+    assert(!s.nodes && s.available == BLOCKS-2 && !pages);
     printf("%d mixed operations passed (seed %#x, cache %s), all blocks reclaimed\n",
            OPERATIONS,initial,cache ? "on" : "off");
 }
@@ -637,7 +664,12 @@ int main(int argc, char **argv)
     assert(f && fread(media,1,BYTES,f) == BYTES);
     fclose(f);
     mount_disk();
+    clock_t start = clock();
+    for (unsigned j = 0; j < 10000; ++j) mount_disk();
+    printf("10000 empty mounts: %.3f s, %d pages\n",
+           (double)(clock()-start)/CLOCKS_PER_SEC,pages);
     cache_checks();
+    repeated_writes();
     failures();
     power_loss();
     layouts();

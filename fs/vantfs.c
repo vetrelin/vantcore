@@ -419,7 +419,6 @@ static int validate(void)
     vol->count = 0;
     vol->available = vol->root.sectors - 2;
     vol->cursor = 2;
-    if (!(vol->map[0] = page_alloc())) { vol->device_error = 1; return 0; }
     for (unsigned i = 0; i < ROOTS; ++i) {
         struct ref r = vol->root.group[i];
         if (!r.block && !r.crc) continue;
@@ -438,8 +437,12 @@ static int validate(void)
         }
     }
     for (unsigned n = 1; n <= LIMIT; ++n) {
+        // Each absent directory page covers eight groups of empty slots.
+        if (!group((n-1)/SLOTS)) {
+            n += 8*SLOTS-1;
+            continue;
+        }
         struct slot *s = slot(n);
-        if (!s) continue;
         if (!s->type) {
             if (s->parent || s->hash || s->inode.block || s->inode.crc) return 0;
             continue;
@@ -611,8 +614,16 @@ static int edit(struct transaction *tx, struct ref *r, unsigned span,
         memcpy(&page,seed,INLINE_BYTES);
     } else if (!r->block) memset(&page,0,SECTOR);
     else if (!load(*r,&page)) return IO_ERROR;
-    if (span == SECTOR) memcpy((char *)&page+off,src,len);
-    else {
+    unsigned before = tx->used;
+    if (span == SECTOR) {
+        unsigned char *dst = (unsigned char *)&page+off;
+        if (r->block && !seed) {
+            unsigned i = 0;
+            while (i < len && dst[i] == src[i]) ++i;
+            if (i == len) return 0;
+        }
+        memcpy(dst,src,len);
+    } else {
         unsigned width = span/FAN;
         while (len) {
             unsigned part = width-off%width;
@@ -623,6 +634,8 @@ static int edit(struct transaction *tx, struct ref *r, unsigned span,
             src += part;
             len -= part;
         }
+        // Keep the existing index if every child reference stayed intact.
+        if (!seed && r->block && tx->used == before) return 0;
     }
     return stage(tx,r,&page);
 }
