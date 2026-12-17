@@ -437,6 +437,36 @@ static int valid_link(unsigned n, unsigned len)
     return 1;
 }
 
+// All types and immediate parents have been checked. Use two temporary
+// directory states in the private mount cache. A failed mount drops it.
+#ifdef VANTFS_TEST
+unsigned vantfs_parent_steps;
+#endif
+static int check_ancestry(void)
+{
+    enum { VISITING = LINK_NODE+1, CHECKED };
+#ifdef VANTFS_TEST
+    vantfs_parent_steps = 0;
+#endif
+    for (unsigned n = 1; n <= vol->high; ++n) {
+        if (kind(n) != DIR_NODE) continue;
+        unsigned p = n;
+        while (p && kind(p) == DIR_NODE) {
+            slot(p)->type = VISITING;
+            p = parent(p);
+#ifdef VANTFS_TEST
+            ++vantfs_parent_steps;
+#endif
+        }
+        if (p && kind(p) == VISITING) return 0;
+        for (p = n; p && kind(p) == VISITING; p = parent(p))
+            slot(p)->type = CHECKED;
+    }
+    for (unsigned n = 1; n <= vol->high; ++n)
+        if (kind(n) == CHECKED) slot(n)->type = DIR_NODE;
+    return 1;
+}
+
 static int validate(void)
 {
     vol->count = 0;
@@ -471,11 +501,7 @@ static int validate(void)
             continue;
         }
         if (s->type > LINK_NODE) return 0;
-        unsigned p = s->parent;
-        for (unsigned depth = 0; p; ++depth) {
-            if (p > LIMIT || depth >= LIMIT || kind(p) != DIR_NODE) return 0;
-            p = parent(p);
-        }
+        if (s->parent > LIMIT || kind(s->parent) != DIR_NODE) return 0;
         struct inode node;
         char label[256] = {0};
         if (!mark(s->inode.block,1) || !load(s->inode,&node) ||
@@ -487,11 +513,11 @@ static int validate(void)
             !tree(&node,1) || (s->type == LINK_NODE && !valid_link(n,node.size))) return 0;
         added(n,n);
     }
-    return 1;
+    return check_ancestry();
 }
 
 // A single write spans at most nine data sectors, two indices per level,
-// one inode and one group. Until the root is durable, keep all old blocks.
+// one inode, one group and at most one group index. Until the root is durable, keep all old blocks.
 struct transaction { unsigned used, added[18], retired[18]; };
 
 static int stage(struct transaction *tx, struct ref *r, const void *data)

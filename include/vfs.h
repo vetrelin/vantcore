@@ -20,7 +20,13 @@ struct file {
     unsigned node, offset, writable, volume;
     struct pending *pending;
 };
-struct files { struct file slot[8]; struct identity actor; };
+// Keep a table at a stable address from vfs_init_files to vfs_close_all.
+struct files {
+    struct file slot[8];
+    struct identity actor;
+    unsigned cwd, volume;
+    struct files *next;
+};
 typedef void (*emit_fn)(const char *, int);
 struct fs_info { unsigned sectors, available, nodes, limit, generation, degraded, version; };
 struct fs_ops {
@@ -71,6 +77,7 @@ int vfs_readlink(const char *path, char *out);
 int vfs_mkdir(const char *path);
 int vfs_remove(const char *path, int directory);
 int vfs_cd(const char *path);
+int vfs_chdir(struct files *files, const char *path);
 int vfs_info(struct fs_info *out);
 int vfs_pwd(void);
 const char *vfs_prompt_path(void);

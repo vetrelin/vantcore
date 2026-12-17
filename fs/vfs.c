@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "memory.h"
 #include "kstring.h"
 #include "trap.h"
 
@@ -55,6 +56,7 @@ int vfs_add_partition(const struct block *dev, unsigned slot, unsigned long star
 }
 
 static struct identity actor;
+static struct files *tables;
 
 struct identity vfs_actor(void) { return actor; }
 void vfs_set_actor(struct identity id) { actor = id; }
@@ -104,14 +106,17 @@ static int path_length(const char *s)
 // Only a missing final component produces a usable creation target.
 // Relative links restart in the link's directory. Keep the unconsumed suffix
 // in a second buffer so link chains never grow the kernel stack.
-static int resolve(const char *path, struct identity who, int follow, struct target *leaf)
+static int resolve_from(const struct files *files, const char *path,
+                        int follow, struct target *leaf)
 {
     if (!fs) return NO_DISK;
     int len = path_length(path);
     if (len < 0) return len;
     char work[2][PATH_MAX_V];
-    unsigned node = *path == '/' ? 0 : cwd, links = 0;
-    select_volume(*path == '/' ? 0 : cwd_volume);
+    struct identity who = files ? files->actor : actor;
+    unsigned node = files ? files->cwd : cwd, links = 0;
+    if (*path == '/') node = 0;
+    select_volume(*path == '/' ? 0 : files ? files->volume : cwd_volume);
     const char *p = path;
     for (;;) {
         while (*p == '/') ++p;
@@ -166,6 +171,11 @@ static int resolve(const char *path, struct identity who, int follow, struct tar
     }
 }
 
+static int resolve(const char *path, int follow, struct target *leaf)
+{
+    return resolve_from(0,path,follow,leaf);
+}
+
 static int can_insert(struct target *t, unsigned type, struct identity who)
 {
     if (!t->name[0]) return NOT_FOUND;
@@ -176,7 +186,7 @@ static int can_insert(struct target *t, unsigned type, struct identity who)
 static int make_node(const char *path, unsigned type, const void *data, unsigned len)
 {
     struct target t = {0};
-    int n = resolve(path,actor,0,&t);
+    int n = resolve(path,0,&t);
     if (n != NOT_FOUND) return n < 0 ? n : EXISTS;
     int rc = can_insert(&t,type,actor);
     if (rc < 0) return rc;
@@ -195,7 +205,7 @@ int vfs_symlink(const char *target, const char *path)
 
 int vfs_readlink(const char *path, char *out)
 {
-    int n = resolve(path,actor,0,0);
+    int n = resolve(path,0,0);
     if (n < 0) return n;
     if (fs->kind(n) != LINK_NODE) return NOT_LINK;
     int len = fs->read(n,0,out,PATH_MAX_V-1);
@@ -206,13 +216,13 @@ int vfs_readlink(const char *path, char *out)
 
 int vfs_stat(const char *path, struct file_stat *out)
 {
-    int n = resolve(path,actor,0,0);
+    int n = resolve(path,0,0);
     return n < 0 ? n : fs->stat(n,out);
 }
 
 int vfs_chmod(const char *path, unsigned mode)
 {
-    int n = resolve(path,actor,1,0);
+    int n = resolve(path,1,0);
     if (n < 0) return n;
     if (!n) return DENIED;
     struct file_stat st;
@@ -226,7 +236,7 @@ int vfs_chmod(const char *path, unsigned mode)
 int vfs_chown(const char *path, struct identity owner)
 {
     if (actor.uid) return DENIED;
-    int n = resolve(path,actor,1,0);
+    int n = resolve(path,1,0);
     if (n < 0) return n;
     if (!n) return DENIED;
     struct file_stat st;
@@ -239,13 +249,13 @@ int vfs_chown(const char *path, struct identity owner)
 int vfs_rename(const char *src, const char *dst)
 {
     struct target from = {0}, to = {0};
-    int n = resolve(src,actor,0,&from);
+    int n = resolve(src,0,&from);
     if (n < 0) return n;
     if (!from.name[0]) return BAD_PATH;
     int rc = allowed(from.dir,actor,WRITE | SEARCH);
     if (rc < 0) return rc;
     unsigned source = selected;
-    int next = resolve(dst,actor,0,&to);
+    int next = resolve(dst,0,&to);
     if ((next >= 0 || next == NOT_FOUND) && selected != source) return CROSS_VOLUME;
     if (next != NOT_FOUND) return next == n ? 0 : next < 0 ? next : EXISTS;
     rc = can_insert(&to,fs->kind(n),actor);
@@ -258,7 +268,7 @@ int vfs_rename(const char *src, const char *dst)
 
 static int directory(const char *path, unsigned access)
 {
-    int n = resolve(path,actor,1,0);
+    int n = resolve(path,1,0);
     if (n < 0) return n;
     if (fs->kind(n) != DIR_NODE) return NOT_DIR;
     int rc = allowed(n,actor,access);
@@ -318,27 +328,61 @@ const char *vfs_prompt_path(void)
     return p;
 }
 
+// Short paths use 256 bytes. For deeper paths, push node IDs into
+// temporary pages. Collect all IDs before emitting the first character.
+struct path_page {
+    struct path_page *next;
+    unsigned short id[(PAGE_SIZE-sizeof(void *))/sizeof(unsigned short)];
+};
+
+static int print_names(const unsigned short *ids, unsigned count)
+{
+    char name[NAME_MAX_V+1];
+    while (count) {
+        if (fs->name(ids[--count],name) < 0) return IO_ERROR;
+        print("/");
+        print(name);
+    }
+    return 0;
+}
+
 int vfs_pwd(void)
 {
     if (!fs) return NO_DISK;
     select_volume(cwd_volume);
-    unsigned chain[64], depth = 0;
+    unsigned short local[128];
+    struct path_page *head = 0;
+    unsigned used = 0, count = 0;
+    const unsigned capacity = sizeof head->id / sizeof head->id[0];
+    int rc = 0;
     for (unsigned n = cwd; n; n = fs->parent(n)) {
-        if (depth == 64) return BAD_PATH;
-        chain[depth++] = n;
+        if (used < sizeof local / sizeof local[0]) {
+            local[used++] = n;
+            continue;
+        }
+        if (!head || count == capacity) {
+            struct path_page *page = page_alloc();
+            if (!page) { rc = FULL; break; }
+            page->next = head;
+            head = page;
+            count = 0;
+        }
+        head->id[count++] = n;
     }
-    if (cwd_volume) {
+    if (!rc && cwd_volume) {
         print("/");
         print(labels[cwd_volume]);
-    } else if (!depth) print("/");
-    while (depth) {
-        print("/");
-        char name[NAME_MAX_V+1];
-        if (fs->name(chain[--depth],name) < 0) return IO_ERROR;
-        print(name);
+    } else if (!cwd) print("/");
+    while (head) {
+        if (!rc) rc = print_names(head->id,count);
+        struct path_page *next = head->next;
+        page_free(head);
+        head = next;
+        count = capacity;
     }
-    print("\n");
-    return 0;
+    if (!rc) rc = print_names(local,used);
+    if (!rc) print("\n");
+    return rc;
 }
 
 int vfs_list(const char *path, emit_fn emit)
@@ -354,7 +398,23 @@ int vfs_list(const char *path, emit_fn emit)
 void vfs_init_files(struct files *files)
 {
     files->actor = actor;
+    files->cwd = cwd;
+    files->volume = cwd_volume;
+    files->next = tables;
+    tables = files;
     for (unsigned i = 0; i < 8; ++i) files->slot[i] = (struct file){0};
+}
+
+int vfs_chdir(struct files *files, const char *path)
+{
+    int n = resolve_from(files,path,1,0);
+    if (n < 0) return n;
+    if (fs->kind(n) != DIR_NODE) return NOT_DIR;
+    int rc = allowed(n,files->actor,SEARCH);
+    if (rc < 0) return rc;
+    files->cwd = n;
+    files->volume = selected;
+    return 0;
 }
 
 static int active(struct file *f) { return f->node || f->pending; }
@@ -376,7 +436,7 @@ int vfs_open(struct files *files, const char *path, unsigned flags)
     if (i == 8) return FULL;
     struct target t = {0};
     struct identity who = files->actor;
-    int n = resolve(path,who,!(flags & OPEN_EXCL),&t);
+    int n = resolve_from(files,path,!(flags & OPEN_EXCL),&t);
     if (n == NOT_FOUND && (flags & OPEN_CREATE)) {
         int rc = can_insert(&t,FILE_NODE,who);
         if (rc < 0) return rc;
@@ -416,6 +476,10 @@ void vfs_close_all(struct files *files)
 {
     for (int fd = 3; fd < 11; ++fd)
         if (get(files,fd)) vfs_close(files,fd);
+    struct files **link = &tables;
+    while (*link && *link != files) link = &(*link)->next;
+    if (*link) *link = files->next;
+    files->next = 0;
 }
 
 // Commit always consumes a staged descriptor. A normal close discards it.
@@ -449,11 +513,22 @@ int vfs_write(struct files *files, int fd, const void *src, unsigned len)
     return rc;
 }
 
-// Shell only: no user file handles are live during removal.
+// Do not recycle a node while a table refers to it. Staged descriptors
+// pin their destination directory until commit or close.
+static int pinned(unsigned n)
+{
+    for (struct files *t = tables; t; t = t->next) {
+        if (t->volume == selected && t->cwd == n) return 1;
+        for (unsigned i = 0; i < 8; ++i)
+            if (t->slot[i].volume == selected && t->slot[i].node == n) return 1;
+    }
+    return 0;
+}
+
 int vfs_remove(const char *path, int dir)
 {
     struct target t = {0};
-    int n = resolve(path,actor,0,&t);
+    int n = resolve(path,0,&t);
     if (n < 0) return n;
     if (!n || (selected == cwd_volume && (unsigned)n == cwd)) return BUSY;
     if (!t.name[0]) return BAD_PATH;
@@ -461,13 +536,13 @@ int vfs_remove(const char *path, int dir)
     if (!dir && fs->kind(n) == DIR_NODE) return IS_DIR;
     int rc = allowed(t.dir,actor,WRITE | SEARCH);
     if (rc < 0) return rc;
-    return fs->remove(n);
+    return pinned(n) ? BUSY : fs->remove(n);
 }
 
 int vfs_store(const char *path, const void *data, unsigned len, int append)
 {
     struct target t = {0};
-    int n = resolve(path,actor,1,&t);
+    int n = resolve(path,1,&t);
     if (n == NOT_FOUND) {
         int rc = can_insert(&t,FILE_NODE,actor);
         if (rc < 0) return rc;

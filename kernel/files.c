@@ -90,7 +90,7 @@ static int benchmark(const char *path)
     unsigned long start = timestamp();
     for (unsigned pass = 0; pass < 16; ++pass) {
         int fd = vfs_open(&files,path,0);
-        if (fd < 0) return fd;
+        if (fd < 0) { vfs_close_all(&files); return fd; }
         int rc = 0;
         for (unsigned i = 0; i < 128; ++i) {
             rc = vfs_read(&files,fd,buf,sizeof buf);
@@ -98,9 +98,10 @@ static int benchmark(const char *path)
             total += rc;
         }
         vfs_close(&files,fd);
-        if (rc < 0) return rc;
+        if (rc < 0) { vfs_close_all(&files); return rc; }
     }
     unsigned long elapsed = timestamp()-start;
+    vfs_close_all(&files);
     count(total); print(" bytes in ");
     count(elapsed); print(" ticks at "); count(timer_frequency()); print(" Hz\n");
     return 0;
@@ -213,7 +214,7 @@ static int command(char *line)
     struct files files;
     vfs_init_files(&files);
     int fd = vfs_open(&files,path,cat ? 0 : OPEN_CREATE);
-    if (fd < 0) return fd;
+    if (fd < 0) { vfs_close_all(&files); return fd; }
     int rc = 0;
     if (cat) {
         char buf[SECTOR];
@@ -224,7 +225,7 @@ static int command(char *line)
         }
         if (!newline) print("\n");
     }
-    vfs_close(&files,fd);
+    vfs_close_all(&files);
     return rc;
 }
 

@@ -2,12 +2,26 @@
 #include "hardware.h"
 
 extern char __stack_top[];
-static unsigned long first, limit, ram, count, used, hint;
+static unsigned long first, limit, ram, count, used, hint, peak;
 static unsigned char *bits;
 
 unsigned long ram_size(void) { return ram; }
 unsigned long free_pages(void) { return count-used; }
 unsigned long used_pages(void) { return used; }
+
+unsigned long peak_pages(void) { return peak; }
+
+// Highest observed overwrite of the boot pattern, rounded to a word.
+// Untouched stack slots and coincidentally matching words can hide usage.
+unsigned long stack_watermark(void)
+{
+    extern char __stack_bottom[];
+    unsigned long p = (unsigned long)__stack_bottom;
+    while (p < (unsigned long)__stack_top &&
+           *(volatile unsigned long *)p == 0x5a5a5a5a5a5a5a5aUL)
+        p += sizeof(unsigned long);
+    return (unsigned long)__stack_top - p;
+}
 
 void *page_alloc(void)
 {
@@ -16,6 +30,7 @@ void *page_alloc(void)
         hint = (hint+1) % count;
     bits[hint/8] |= 1u << (hint%8);
     ++used;
+    if (used > peak) peak = used;
     unsigned long *p = (unsigned long *)(first + hint*PAGE_SIZE);
     for (unsigned i = 0; i < PAGE_SIZE/sizeof *p; ++i) p[i] = 0;
     return p;

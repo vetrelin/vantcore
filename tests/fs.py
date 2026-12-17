@@ -86,7 +86,9 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.9 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.9.5 | RV64 | QEMU virt" in log
+            if memory == 8 and "Breakpoint at" in log:
+                print(next(x for x in log.splitlines() if "Breakpoint at" in x), flush=True)
             yield run
         finally:
             vm.kill()
@@ -459,7 +461,29 @@ def migration_v6(tmp):
     print("v5 to v6 migration, persistence and recovery passed", flush=True)
 
 
+def depth_test(tmp):
+    disk = tmp/"deep.img"
+    create(disk)
+    with boot(disk, 8) as run:
+        for i in range(1, 130):
+            assert not run("mkdir d") and not run("cd d")
+            if i in (64, 65, 128, 129):
+                assert run("pwd") == "/d"*i+"\n"
+        assert not run("write note retained")
+        assert not run("cp note /copy")
+        assert run("cat /copy") == "retained\n"
+        assert "Both tasks exited" in run("demo")
+        info = run("fetch")
+        print(info, flush=True)
+        peak = int(re.search(r"Stack watermark (\d+) B", info)[1])
+        assert 0 < peak < 16384
+    with boot(disk, 8) as run:
+        assert run("cat " + "/d"*129 + "/note") == "retained\n"
+    fsck(disk)
+
+
 def check(tmp):
+    depth_test(tmp)
     migration_v6(tmp)
     console_test(tmp)
     cache_test(tmp)

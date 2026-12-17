@@ -22,6 +22,7 @@ SECTIONS {
         __bss_end = .;
     }
     .stack (NOLOAD) : ALIGN(16) {
+        __stack_bottom = .;
         . += 16K;
         __stack_top = .;
     }

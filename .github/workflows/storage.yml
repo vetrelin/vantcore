@@ -3,12 +3,21 @@ name: Storage checks
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, testing]
     paths:
       - .github/workflows/storage.yml
+      - Makefile
+      - arch/riscv/**
+      - boards/**
+      - kernel/**
+      - lib/**
+      - user/**
+      - tests/fs.py
+      - tests/partitions.py
+      - tools/mqpro.py
+      - tools/mkparts.py
       - fs/**
-      - include/vfs.h
-      - include/block.h
+      - include/**
       - tests/storage.*
       - tests/compare.py
       - tools/fsck.py
@@ -32,3 +41,24 @@ jobs:
         run: |
           mke2fs -V
           python3 tests/compare.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+  rv64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install RV64 tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-riscv64-unknown-elf qemu-system-misc opensbi
+          riscv64-unknown-elf-gcc --version
+          qemu-system-riscv64 --version
+      - name: Build and measure both targets
+        run: |
+          make -j2 vantcore.Image check-mqpro
+          riscv64-unknown-elf-size -A vantcore.elf vantcore-mqpro.elf
+          wc -c *.Image
+      - name: Boot and exercise disposable disks
+        run: make test test-partitions

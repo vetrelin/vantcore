@@ -41,11 +41,11 @@ static long dispatch(struct task *t)
 static void init_task(struct task *t)
 {
     for (unsigned j = 0; j < 32; ++j) t->x[j] = 0;
-    vfs_init_files(&t->files);
     t->pc = USER_CODE;
     t->writes = t->done = 0;
     t->x[2] = USER_TOP;
     t->stack = page_alloc();
+    if (t->stack) vfs_init_files(&t->files);
 }
 
 int tasks_run(int fault_test)
@@ -58,7 +58,10 @@ int tasks_run(int fault_test)
         struct task *t = &tasks[i];
         init_task(t);
         if (!t->stack) {
-            if (i) page_free(tasks[0].stack);
+            if (i) {
+                vfs_close_all(&tasks[0].files);
+                page_free(tasks[0].stack);
+            }
             return 0;
         }
         t->x[10] = 'A'+i;

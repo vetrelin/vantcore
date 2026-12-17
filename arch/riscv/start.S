@@ -25,6 +25,13 @@ boot:
     addi t0, t0, 8
     j 1b
 2:
+    # Fill the unused supervisor stack before the first function call.
+    la t0, __stack_bottom
+    li t1, 0x5a5a5a5a5a5a5a5a
+4:
+    sd t1, 0(t0)
+    addi t0, t0, 8
+    bltu t0, sp, 4b
     call kmain
 3:
     wfi

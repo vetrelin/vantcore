@@ -322,11 +322,14 @@ static int copy_data(unsigned length)
         if (rc < 0) {
             // Even a mistaken commit after a failed write cannot publish a prefix.
             assert(vfs_commit(&files,fd) == rc);
+            vfs_close_all(&files);
             return rc;
         }
         assert(rc == (int)len);
     }
-    return vfs_commit(&files,fd);
+    int rc = vfs_commit(&files,fd);
+    vfs_close_all(&files);
+    return rc;
 }
 
 static void staged_copy(void)
@@ -346,12 +349,14 @@ static void staged_copy(void)
     assert(before.available == after.available && pages == 2 + (int)vantfs_cache_stats().pages);
     assert(fs->lookup(0,"dst") == NOT_FOUND);
 
+    vfs_init_files(&files);
     // Competing exclusive creations must never overwrite a committed file.
     fd = vfs_open(&files,"dst",STAGED);
     int other = vfs_open(&files,"dst",STAGED);
     assert(fd >= 3 && other >= 3);
     assert(vfs_write(&files,other,model,1024) == 1024);
     assert(vfs_commit(&files,fd) == 0 && vfs_commit(&files,other) == EXISTS);
+    vfs_close_all(&files);
     assert(file_size(2) == 0 && !fs->remove(2));
     fs->info(&before);
     memcpy(snapshot,media,BYTES);
@@ -536,8 +541,10 @@ static void permissions(void)
     int fd = vfs_open(&files,"home/ref",0);
     assert(fd >= 3 && vfs_read(&files,fd,result,5) == 5 && !memcmp(result,"hello",5));
     assert(!vfs_close(&files,fd));
+    vfs_close_all(&files);
     vfs_init_files(&files);
     assert(vfs_open(&files,"home/ref",0) == DENIED);
+    vfs_close_all(&files);
     vfs_set_actor(alice);
     assert(!vfs_chmod("home",0700));
     vfs_set_actor(bob);
@@ -552,6 +559,7 @@ static void permissions(void)
     vfs_set_actor(alice);
     assert(!vfs_chmod("home",0700));
     assert(vfs_commit(&files,fd) == DENIED);
+    vfs_close_all(&files);
     assert(vfs_stat("home/out",&st) == NOT_FOUND);
     assert(!vfs_rename("home/n","home/m"));
     assert(vfs_store("home/m","!",1,1) == 1);
@@ -618,14 +626,15 @@ static void links(void)
     assert(!vfs_symlink("loop","loop"));
     assert(!vfs_symlink("two","one") && !vfs_symlink("one","two"));
     struct files files;
-    vfs_init_files(&files);
     mount_disk();
+    vfs_init_files(&files);
     int fd = vfs_open(&files,"absolute",0);
     assert(fd >= 3 && vfs_read(&files,fd,result,3) == 3 && !memcmp(result,"hey",3));
     assert(!vfs_close(&files,fd));
     assert(vfs_open(&files,"dangling",0) == NOT_FOUND);
     assert(vfs_open(&files,"dangling",STAGED) == EXISTS);
     assert(vfs_open(&files,"loop",0) == LINK_LOOP && vfs_open(&files,"two",0) == LINK_LOOP);
+    vfs_close_all(&files);
     assert(vfs_rename("a/hello","absolute") == EXISTS);
     assert(!vfs_remove("one",0) && !vfs_remove("two",0) && !vfs_remove("loop",0));
     assert(!vfs_remove("dangling",0) && !vfs_remove("absolute",0));

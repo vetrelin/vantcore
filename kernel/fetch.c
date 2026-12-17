@@ -71,5 +71,6 @@ void fetch(unsigned long hart)
         }
         print("\n");
     }
-    print("\n");
+    print("Stack watermark "); number(stack_watermark()); print(" B");
+    print("  Peak allocation "); number(peak_pages()); print(" pages\n\n");
 }
