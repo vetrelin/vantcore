@@ -312,24 +312,39 @@ static int lookup(unsigned dir, const char *name)
     return find_before(dir,name,vol->high+1);
 }
 
+// File operations require an occupied slot. During mount a symlink can
+// be read before the high-water node number has been established.
+static int load_inode(unsigned n, struct inode *node, struct slot *copy)
+{
+    if (!n || n > LIMIT) return BAD_PATH;
+    struct slot *s = slot(n);
+    if (!s || !s->type) return NOT_FOUND;
+    if (copy) *copy = *s;
+    return load(s->inode,node) ? 0 : IO_ERROR;
+}
+
 static int name(unsigned n, char *out)
 {
     struct inode node;
-    if (!load(slot(n)->inode,&node)) return IO_ERROR;
+    int rc = load_inode(n,&node,0);
+    if (rc < 0) return rc;
     return read_name(&node,out) ? 0 : IO_ERROR;
 }
 
 static int stat_node(unsigned n, struct file_stat *out)
 {
     out->id = n;
-    out->type = kind(n);
     if (!n) {
+        out->type = DIR_NODE;
         out->size = 0;
         out->attr = (struct attributes){.mode=0755};
         return 0;
     }
     struct inode node;
-    if (!load(slot(n)->inode,&node)) return IO_ERROR;
+    struct slot s;
+    int rc = load_inode(n,&node,&s);
+    if (rc < 0) return rc;
+    out->type = s.type;
     out->size = node.size;
     out->attr = node.attr;
     return 0;
@@ -570,8 +585,10 @@ static unsigned checksum(struct root *r)
 static int publish(struct transaction *tx, unsigned n, struct slot value)
 {
     unsigned i = (n-1)/SLOTS;
+    struct group *current = group(i);
+    if (!current) return cancel(tx,IO_ERROR);
     struct group next;
-    memcpy(&next,group(i),SECTOR);
+    memcpy(&next,current,SECTOR);
     next.item[(n-1)%SLOTS] = value;
     struct root header;
     memcpy(&header,&vol->root,SECTOR);
@@ -613,12 +630,13 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
         return IO_ERROR;
     }
     vol->bank ^= 1;
-    int existed = kind(n);
+    struct slot *entry = &current->item[(n-1)%SLOTS];
+    int existed = entry->type;
     int moved = existed && value.type &&
-        (slot(n)->parent != value.parent || slot(n)->hash != value.hash);
+        (entry->parent != value.parent || entry->hash != value.hash);
     if (!value.type || moved) removed(n);
     memcpy(&vol->root,&header,SECTOR);
-    *slot(n) = value;
+    *entry = value;
     if (!existed || moved) added(n,LIMIT);
     if (retired_index) mark(retired_index,0);
     if (empty) {
@@ -633,7 +651,8 @@ static int publish(struct transaction *tx, unsigned n, struct slot value)
 static int read_file(unsigned n, unsigned off, void *dst, unsigned len)
 {
     struct inode node;
-    if (!load(slot(n)->inode,&node)) return IO_ERROR;
+    int rc = load_inode(n,&node,0);
+    if (rc < 0) return rc;
     if (!len || off >= node.size) return 0;
     if (len > node.size-off) len = node.size-off;
     unsigned width = span(node.size);
@@ -766,14 +785,16 @@ static int write_file(unsigned n, unsigned off, const void *data, unsigned len, 
 {
     if (vol->readonly) return READ_ONLY;
     struct inode node, old;
-    if (!load(slot(n)->inode,&node)) return IO_ERROR;
+    struct slot s;
+    int rc = load_inode(n,&node,&s);
+    if (rc < 0) return rc;
     if (truncate) {
         memcpy(&old,&node,SECTOR);
         memset(node.data,0,sizeof node.data);
         node.size = 0;
     }
     node.attr.mtime = node.attr.ctime = wall_seconds();
-    int rc = update(n,*slot(n),&node,off,data,len,0);
+    rc = update(n,s,&node,off,data,len,0);
     if (rc < 0) return rc;
     if (truncate && !tree(&old,0)) vol->readonly = 1;
     return len;
@@ -784,23 +805,26 @@ static int setattr(unsigned n, const struct attributes *attr)
     if (vol->readonly) return READ_ONLY;
     if (!n || attr->mode > 0777) return BAD_PATH;
     struct inode node;
-    if (!load(slot(n)->inode,&node)) return IO_ERROR;
+    struct slot s;
+    int rc = load_inode(n,&node,&s);
+    if (rc < 0) return rc;
     node.attr.owner = attr->owner;
     node.attr.mode = attr->mode;
     node.attr.ctime = wall_seconds();
-    return update(n,*slot(n),&node,0,0,0,0);
+    return update(n,s,&node,0,0,0,0);
 }
 
 static int rename_node(unsigned n, unsigned dir, const char *label)
 {
     if (vol->readonly) return READ_ONLY;
-    if (!n || kind(dir) != DIR_NODE) return BAD_PATH;
+    if (!n || n > LIMIT || dir > LIMIT || kind(dir) != DIR_NODE) return BAD_PATH;
     for (unsigned p = dir; p; p = parent(p)) if (p == n) return BAD_PATH;
     int other = lookup(dir,label);
     if (other != NOT_FOUND) return other == (int)n ? 0 : other < 0 ? other : EXISTS;
     struct inode node;
-    struct slot s = *slot(n);
-    if (!load(s.inode,&node)) return IO_ERROR;
+    struct slot s;
+    int rc = load_inode(n,&node,&s);
+    if (rc < 0) return rc;
     s.parent = dir;
     s.hash = hash(label);
     node.attr.ctime = wall_seconds();
@@ -900,13 +924,14 @@ static int remove_node(unsigned n)
     for (unsigned i = 1; i <= vol->high; ++i)
         if (kind(i) && parent(i) == n) return BUSY;
     struct inode old;
-    unsigned block = slot(n)->inode.block;
-    if (!load(slot(n)->inode,&old)) return IO_ERROR;
+    struct slot s;
+    int rc = load_inode(n,&old,&s);
+    if (rc < 0) return rc;
     struct transaction tx;
     tx.used = 0;
-    int rc = publish(&tx,n,(struct slot){0});
+    rc = publish(&tx,n,(struct slot){0});
     if (rc < 0) return rc;
-    mark(block,0);
+    mark(s.inode.block,0);
     if (old.long_name.block) mark(old.long_name.block,0);
     if (!tree(&old,0)) vol->readonly = 1;
     if (!vol->count) release_buffers();

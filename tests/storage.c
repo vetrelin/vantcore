@@ -807,6 +807,17 @@ static void bad_parents(void)
     memcpy(media,empty,sizeof empty);
     mount_disk();
     assert(!vfs_mkdir("child") && !vfs_mkdir("parent"));
+    int writes = step;
+    assert(fs->rename_node(3,0,"unused") == NOT_FOUND);
+    assert(fs->rename_node(257,0,"absent") == NOT_FOUND);
+    assert(fs->rename_node(65535,0,"invalid") == BAD_PATH);
+    assert(fs->rename_node(1,65535,"invalid") == BAD_PATH);
+    struct file_stat st;
+    assert(fs->stat(257,&st) == NOT_FOUND && fs->stat(65535,&st) == BAD_PATH);
+    assert(fs->remove(257) == NOT_FOUND && fs->remove(65535) == BAD_PATH);
+    assert(fs->read(257,0,result,1) == NOT_FOUND);
+    assert(fs->write(257,0,"z",1,1) == NOT_FOUND);
+    assert(step == writes);
     assert(!vfs_rename("child","parent/child"));
     mount_disk();
     assert(!vfs_cd("parent/child") && vantfs_parent_steps == 2);
