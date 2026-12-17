@@ -2,11 +2,11 @@
 
 An operating system kernel for RISC-V single-board computers, written in C and assembly.
 
-**0.6.9** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
+**0.6.9.5** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
 
-Vantcore is a standalone kernel for low-power boards. Version 0.6.9 adds [VantFS v6](#filesystem) for volumes up to 8 GiB and files up to 1 GiB. See the [serial console](#serial-console), [stress and recovery tests](#stress-and-recovery-tests), and [space comparison with ext4](#vantfs-and-ext4-space-usage).
+Vantcore is a standalone kernel for low-power boards. Version 0.6.9.5 [improves deep directory handling](docs/review-0.6.9.5.md), protects open files from deletion and reports peak memory use. [VantFS v6](#filesystem) supports volumes up to 8 GiB and files up to 1 GiB. See the [serial console](#serial-console), [stress and recovery tests](#stress-and-recovery-tests), and [space comparison with ext4](#vantfs-and-ext4-space-usage).
 
-The kernel mounts up to four VantFS volumes on one MBR or GPT disk. Existing v5 images from 0.6.4 through 0.6.8 work without conversion. The default launcher still uses v5. [Migration to v6](#verification-and-migration) is optional.
+The kernel mounts up to four VantFS volumes on one MBR or GPT disk. Existing v5 and v6 images work without conversion. The default launcher still uses v5. [Migration to v6](#verification-and-migration) is optional.
 
 [Testing on hardware](#how-to-contribute) · [Performance and memory measurements](#repeated-read-performance) · [Roadmap](docs/roadmap.md) · [Version history](docs/history.md)
 
@@ -44,9 +44,9 @@ After `cd notes`, the prompt should show `vantcore:/notes>`. After the second re
 
 ## Platforms
 
-| Platform | Status in 0.6.9 | Checks performed |
+| Platform | Status in 0.6.9.5 | Checks performed |
 | --- | --- | --- |
-| QEMU `virt` · RV64 | Working | OpenSBI 1.7, one hart, ELF with 8 and 512 MiB, Image with 128 MiB. All three configurations passed page allocation, Sv39, task preemption, and access fault handling checks and reached the shell. With 8 MiB, four volumes on each of two temporary disks (MBR and GPT) retained their files after reboot. See [partition tests](#partitions-and-mount-points). |
+| QEMU `virt` · RV64 | Working | QEMU 8.2.2 with the default OpenSBI firmware, one hart, ELF with 8 and 512 MiB, Image with 128 MiB. All three configurations passed page allocation, Sv39, task preemption, and access fault handling checks and reached the shell. With 8 MiB, four volumes on each of two temporary disks (MBR and GPT) retained their files after reboot. See [partition tests](#partitions-and-mount-points). |
 | MangoPi MQ-Pro · Allwinner D1 | Experimental build | The header and entry address were checked, and the Image matched the loadable ELF segments. A physical board boot is still unverified. There is no microSD driver yet. |
 
 [First boot on the MQ-Pro](boards/mqpro/README.md) · Run `make check-mqpro` to build and verify the kernel file for U-Boot. A complete microSD image is not available yet.
@@ -65,7 +65,7 @@ If you are interested in Vantcore, consider giving the repository a **Star** on 
 
 ### Boot
 
-In QEMU, OpenSBI passes the hart ID and the device tree blob (DTB) address to the kernel. The [startup code](arch/riscv/start.S) sets up the stack, clears `.bss`, and calls [kmain](kernel/main.c). The kernel checks the hart ID, the initial boot counter value, and the first four bytes of the DTB. It reads the memory layout from the device tree at boot.
+In QEMU, OpenSBI passes the hart ID and the device tree blob (DTB) address to the kernel. The [startup code](arch/riscv/start.S) sets up the stack, clears `.bss`, fills the stack with a measurement pattern and calls [kmain](kernel/main.c). The kernel checks the hart ID, the initial boot counter value, and the first four bytes of the DTB. It reads the memory layout from the device tree at boot.
 
 ### Serial console
 
@@ -144,7 +144,9 @@ The [partition tests](tests/partitions.py) ran in QEMU with one RV64 hart and 8 
 
 ### Filesystem
 
-The [VFS](fs/vfs.c) resolves absolute and relative paths, including `.` and `..`, and tracks the read/write offset for each descriptor. Each task can have up to eight open files across all mounted volumes. Names are case-sensitive and may contain up to 255 printable ASCII characters excluding spaces and `/`. The `pwd` command displays paths up to 64 directories deep.
+The [VFS](fs/vfs.c) resolves absolute and relative paths, including `.` and `..`, and tracks the read/write offset for each descriptor. Each task can have up to eight open files across all mounted volumes. Names are case-sensitive and may contain up to 255 printable ASCII characters excluding spaces and `/`. `pwd` prints the full path, even when the prompt shows only its suffix. It keeps 128 directory IDs on the stack and requests a temporary 4 KiB page for each additional 2,044 IDs. An individual input path is still limited to 1,023 bytes.
+
+Each file table inherits the caller's working directory, volume, UID and GID. Relative opens use that table's context. Removing an open file, a working directory or a directory with a pending copy returns `BUSY`. A rename preserves the node number. Filesystem operations still run one at a time on one hart.
 
 [VantFS](fs/vantfs.c) stores up to 58,368 files, symbolic links, and directories in addition to the root. Volumes range from 4 KiB to 1 GiB on v5 and 8 GiB on v6. Both formats use 512-byte sectors. `df` identifies the mounted version. The kernel selects a storage layout based on file size and changes it as the file grows.
 
@@ -204,7 +206,7 @@ A member of group 50 can read `hello`. Trying to append a line returns `Permissi
 
 The [page allocator](kernel/memory.c) hands out zeroed 4 KiB pages. It uses a contiguous region of a memory bank after the kernel stack, ending at the first reserved region, the DTB, or the end of the bank, whichever comes first. The allocation bitmap uses one bit per page, with its total size rounded up to 4 KiB. Other banks and regions beyond the first boundary are currently unused.
 
-In `fetch`, `Free` shows the free pages in this region and `In use` counts pages allocated through `page_alloc`. Both counts exclude the kernel reservation and the bitmap itself. In QEMU with a 4 MiB disk and one small file, the 128 MiB configuration had 31,720 free pages after clearing the cache. The 512 MiB configuration had 130,020 free pages after reading the file.
+In `fetch`, `Free` shows the free pages in this region and `In use` counts pages allocated through `page_alloc`. Both counts exclude the kernel reservation and the bitmap itself. In QEMU with a 4 MiB disk and one small file, the 128 MiB configuration had 31,719 free pages after clearing the cache. The 512 MiB configuration had 130,019 free pages after reading the file.
 
 ### Virtual memory
 
@@ -232,17 +234,19 @@ The [system timer](arch/riscv/trap.c) requests an interrupt from OpenSBI every 1
 
 ## Memory and system load
 
-We measure the kernel from the start of its code to the top of its stack. This static memory layout includes alignment padding. Peak stack usage has yet to be measured.
+We measure the kernel from the start of its code to the top of its stack. This static memory layout includes alignment padding. The table uses the [Linux CI build](.github/workflows/storage.yml) with GCC 13.2.0 and `-Os`. Compiler versions can change the layout.
 
 | Region, bytes | QEMU virt | MQ-Pro |
 | --- | ---: | ---: |
-| Code and Image header | 28,172 | 27,172 |
-| Constants and strings | 3,920 | 3,856 |
-| demo and cp code | 274 | 274 |
-| Global data | 4,000 | 3,932 |
+| Code and Image header | 29,236 | 28,246 |
+| Constants and strings | 4,000 | 3,944 |
+| demo and cp code | 270 | 270 |
+| Global data | 4,016 | 3,948 |
 | Stack reservation | 16,384 | 16,384 |
-| Alignment padding | 4,498 | 5,566 |
-| **Total** | **57,248** | **57,184** |
+| Alignment padding | 7,454 | 4,408 |
+| **Total** | **61,360** | **57,200** |
+
+`fetch` reports the deepest observed overwrite of the supervisor stack's boot pattern (`Stack watermark`) and the most pages allocated at once since boot (`Peak allocation`). In an 8 MiB QEMU guest, creating 129 nested directories, copying a file and running `demo` reached 6,944 bytes of stack and 16 allocated pages (64 KiB). Growing a v6 file past 62 MiB in a separate boot reached 7,632 bytes and 16 pages. Untouched slots and matching bytes can hide stack use. See the [review](docs/review-0.6.9.5.md) for the test conditions.
 
 The Sv39 page tables and physical page bitmap sit outside this range. In QEMU with 128 or 512 MiB, the tables use 6 pages (24 KiB) and the VirtIO queue uses one page. On a 4 MiB volume with one file, VantFS allocates two pages for the sector bitmap and directory cache. Before the read cache fills, `In use` shows a total of 9 pages (36 KiB). With 512 MiB, reading a small file brings this to 10 pages (40 KiB). The read cache adds 0 to 16 KiB per volume.
 
@@ -252,7 +256,7 @@ The sector bitmap uses one page for each 16 MiB disk region in use, up to 64 pag
 
 The separate physical page bitmap takes 4 KiB with 128 MiB of RAM and 16 KiB with 512 MiB. During `demo`, the two stacks temporarily use another 8 KiB.
 
-In QEMU, OpenSBI separately reports a firmware size of 317 KB. The device tree also lies outside the kernel range. The kernel booted successfully with 8 MiB. The minimum memory requirement remains unknown.
+The earlier OpenSBI 1.7 build reported a separate firmware size of 317 KB. The device tree also lies outside the kernel range. The kernel booted successfully with 8 MiB. The minimum memory requirement remains unknown.
 
 CPU load, power consumption, and the QEMU process's memory usage on the host have yet to be measured. No measurements are available for Vantcore Desktop.
 
@@ -260,13 +264,13 @@ CPU load, power consumption, and the QEMU process's memory usage on the host hav
 
 The [driver](fs/vantfs.c) allocates bitmap pages when it first marks sectors in each 16 MiB region. Mounting an empty volume saves one 4 KiB page. Bitmap pages stay allocated until unmount. On an 8 MiB QEMU guest with four empty partitions, total allocated pages fell from 14 to 10. After writing and reading one small file per partition both versions used 22 pages.
 
-Mount validation skips 256 slots at a time when their directory page is absent. It still checks every referenced sector. In one Windows run with native GCC at `-O2` and a simulated 4 MiB memory disk, 10,000 consecutive empty mounts took 0.834 s on 0.6.7 and 0.131 s on 0.6.8 using `clock()`. This measures the driver loop, excluding device latency and boot.
+The kernel and `fsck` now reuse checked directory ancestry. In a chain of 1,024 directories the kernel visits each directory once to detect cycles and once to finish it, with no additional pages or device reads. Mount validation skips 256 slots at a time when their directory page is absent. It still checks every referenced sector. In one Windows run with native GCC at `-O2` and a simulated 4 MiB memory disk, 10,000 consecutive empty mounts took 0.834 s on 0.6.7 and 0.131 s on 0.6.8 using `clock()`. This measures the driver loop, excluding device latency and boot.
 
 For an in-place file update, VantFS compares incoming bytes with the verified sector before allocating a replacement. It reuses unchanged data and index sectors. The [driver test](tests/storage.c) overwrote a 4 KiB file with the same bytes and counted three sector writes instead of eleven. Changing one byte in the same 4 KiB request took four writes. Both operations still write the inode, directory group and root, with two flushes. Truncating replacements, including the shell's `write` command, use a fresh data tree. Physical flash wear has yet to be measured.
 
 ### Stress and recovery tests
 
-The [native tests](tests/storage.c) link the kernel's VFS and VantFS driver to a simulated 4 MiB disk. We ran them on Windows with GCC. Two deterministic workloads ran with the read cache both enabled and disabled. All four runs of 10,000 mixed operations passed. Every 47 iterations and at the end of each run, the test remounted the volume and checked all 20 names, file lengths, and contents against independent byte arrays. Deleting the remaining files and remounting left only the two root sectors allocated.
+The [native tests](tests/storage.c) link the kernel's VFS and VantFS driver to a simulated 4 MiB disk. The [storage workflow](.github/workflows/storage.yml) runs them with GCC on Linux. Two deterministic workloads ran with the read cache both enabled and disabled. All four runs of 10,000 mixed operations passed. Every 47 iterations and at the end of each run, the test remounted the volume and checked all 20 names, file lengths, and contents against independent byte arrays. Deleting the remaining files and remounting left only the two root sectors allocated.
 
 The driver also passed 65 injected errors during writes, 215 during staged copies, and 30 during renames. A separate power loss test recorded the 14 writes and flushes needed to append 4 KiB to a 15.5 KiB file as it switched to indexed storage. At each step it replayed four scenarios for pending writes. The simulated disk retained all of them, lost all of them, kept alternating sectors, or wrote only the first seven bytes of the last sector. All 56 cases recovered either the old file or the complete update, with the neighboring file intact. A torn root caused a read-only mount. These checks assume the device honors completed flushes. Physical power loss remains untested.
 
@@ -347,7 +351,7 @@ python3 tools/fsck.py vantcore-v5.img --copy recovered.img
 <details>
 <summary>Reproduce the checks</summary>
 
-The tests used GCC 15.1.0 for riscv64-unknown-elf with `-Os`, GNU Make, and QEMU 11.0.1. On Windows with MinGW, substitute `mingw32-make` for `make`.
+The 0.6.9.5 checks use Ubuntu 24.04, GCC 13.2.0 for riscv64-unknown-elf with `-Os`, GNU Make and QEMU 8.2.2. Earlier Windows tests used GCC 15.1.0 and QEMU 11.0.1. On Windows with MinGW, substitute `mingw32-make` for `make`.
 
 ```sh
 make
@@ -372,9 +376,9 @@ The kernel range starts at the address of the first LOAD segment and ends at the
 After the OpenSBI messages, expect the following output. The address varies by build.
 
 ```text
-Vantcore 0.6.9 | RV64 | QEMU virt
+Vantcore 0.6.9.5 | RV64 | QEMU virt
 hart 0 | BSS OK | DTB magic OK
-Breakpoint at 0x0000000080205c40
+Breakpoint at 0x0000000080205fac
 Breakpoint resumed
 Timer: 100 ticks
 Physical pages: OK

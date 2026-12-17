@@ -70,7 +70,7 @@ Generation selection handles wraparound of the 32-bit counter. If the newer tree
 
 In v5 and v6, the two roots support commits and recovery. Old sectors become available for reuse after a successful write. A named snapshot would need to retain every block reachable from its root until the user deletes it.
 
-The proposed first implementation would support one read-only snapshot. A user could take a snapshot before an update, replace several files, and copy an older file back from the snapshot if necessary. Full-volume rollback and writable clones could follow later.
+The [0.6.9.5 tests](review-0.6.9.5.md) model retained sectors outside the disk format. The proposed first implementation would support one read-only snapshot. A user could take a snapshot before an update, replace several files, and copy an older file back from the snapshot if necessary. Full-volume rollback and writable clones could follow later.
 
 1. In a new format version, store a reference to a separate, immutable, checksummed copy of the snapshot root. Commit snapshot creation and deletion with the same generation switch used for directory changes. The old driver must reject the new format.
 2. Validate each tree separately at mount time. Allow shared blocks across trees while continuing to reject duplicate references within a tree. For a single snapshot, try a separate allocation bitmap that grows on demand. On a 1 GiB volume, the additional bitmap would take at most 256 KiB, excluding bookkeeping structures.

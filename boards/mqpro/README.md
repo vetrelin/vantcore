@@ -35,7 +35,7 @@ mmc list
 ls mmc 0:1 /
 ```
 
-The example below assumes the card appears as `mmc 0:1` and both files are in the partition's root directory. Adjust the device number, partition, and paths to match the output. Both `kernel_addr_r` and `fdt_addr_r` must be set and point to free, non-overlapping RAM regions. Keep the DTB outside the kernel range of 0x40200000–0x4020df5f for this build. Stop if the memory map differs or any command fails.
+The example below assumes the card appears as `mmc 0:1` and both files are in the partition's root directory. Adjust the device number, partition, and paths to match the output. Both `kernel_addr_r` and `fdt_addr_r` must be set and point to free, non-overlapping RAM regions. Keep the DTB outside the range printed by `make check-mqpro` for your own build. The 0.6.9.5 CI build occupies 0x40200000–0x4020df6f. Stop if the memory map differs or any command fails.
 
 ```text
 load mmc 0:1 ${kernel_addr_r} /vantcore-mqpro.Image
