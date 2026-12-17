@@ -22,7 +22,7 @@ make
 make run
 ```
 
-Wait for `vantcore>`, then try `fetch` and `df`. Press Ctrl+A, then X to quit. The interactive launcher reuses its disk image. Use the automated tests below for experiments that need disposable disks.
+Wait for `vantcore:/>`, then try `fetch` and `df`. Use `color off` if your terminal shows escape sequences. Without a mounted volume the prompt is `vantcore>`. Press Ctrl+A, then X to quit. The interactive launcher reuses its disk image. Use the automated tests below for experiments that need disposable disks.
 
 </details>
 
@@ -34,10 +34,13 @@ make test
 make test-storage
 make test-partitions
 make check-mqpro
+# Linux with e2fsprogs
+python3 tests/compare.py
 ```
 
 - [Integration tests](tests/fs.py) boot QEMU with temporary images and check persistence, migration, and recovery. The `test` target also runs the MQ-Pro build check.
-- [Storage tests](tests/storage.c) run the filesystem driver on the host with a simulated block device. They exercise interrupted writes, cache behavior, and allocation under load.
+- [Storage tests](tests/storage.c) run the filesystem driver on the host with a simulated block device. They exercise interrupted writes, power loss between flushes, cache behavior, and allocation under load.
+- The [space comparison](tests/compare.py) builds disposable VantFS and ext4 images and verifies their contents. It runs without root privileges. Use `--vantfs-only` for a local check without e2fsprogs. The [Linux workflow](.github/workflows/storage.yml) runs both formats.
 - [Partition tests](tests/partitions.py) run on disposable MBR and GPT disks in QEMU. They cover volume isolation, cross-volume copies, and malformed tables.
 - [MQ-Pro checks](tools/mqpro.py) compare the ELF and Image files. A physical boot requires a separate [hardware test](boards/mqpro/README.md).
 

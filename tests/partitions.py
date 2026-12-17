@@ -32,18 +32,20 @@ def exercise(tmp, layout):
             assert run("cat item") == f"value{i}\n"
         print(next(line for line in run("fetch").splitlines() if "In use" in line))
         assert "In use    22 pages" in run("fetch")
-        assert not run("cd ..") and run("pwd") == "/\n"
+        assert not run("cd ..") and run.prompt == "vantcore:/> " and run("pwd") == "/\n"
         assert "off pages 0" in run("cache off")
         assert not run("cd p2")
         assert "on pages 1" in run("cache")
         assert run("cat /item") == "value1\n"
         assert run("cat item") == "value2\n"
         assert not run("mkdir sub") and not run("cd sub")
+        assert run.prompt == "vantcore:/p2/sub> "
         assert run("pwd") == "/p2/sub\n"
         assert not run("ln -s ../../item ref")
         assert run("cat ref") == "value1\n"
         assert not run("ln -s /p3/item abs")
         assert run("cat abs") == "value3\n"
+        assert run.prompt == "vantcore:/p2/sub> "
         assert not run("cp /item /p2/copy")
         assert not run("cp /p2/item /back")
         assert "Cross-volume" in run("mv /item /p2/moved")

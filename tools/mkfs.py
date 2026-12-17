@@ -1,5 +1,6 @@
 """Create a new VantFS v5 volume without opening existing files for writing."""
 import argparse
+import os
 import struct
 import zlib
 
@@ -18,6 +19,9 @@ def format_disk(path, sectors):
     with open(path, "xb") as disk:
         disk.truncate(sectors * 512)
         disk.write(root * 2)
+        # Finish allocating the host file before the guest's first flush.
+        disk.flush()
+        os.fsync(disk.fileno())
 
 
 if __name__ == "__main__":

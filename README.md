@@ -2,9 +2,11 @@
 
 An operating system kernel for RISC-V single-board computers, written in C and assembly.
 
-**0.6.6** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
+**0.6.7** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
 
-Vantcore is a standalone kernel for low-power boards. Version 0.6.6 mounts up to four VantFS volumes on one MBR or GPT disk. Existing single-volume v5 images from 0.6.4 and 0.6.5 still boot without conversion.
+Vantcore is a standalone kernel for low-power boards. Version 0.6.7 adds the working directory and optional colors to the [serial console](#serial-console). It also includes [VantFS stress and recovery tests](#stress-and-recovery-tests) and a [space comparison with ext4](#vantfs-and-ext4-space-usage).
+
+The kernel mounts up to four VantFS volumes on one MBR or GPT disk. Existing v5 images from 0.6.4 through 0.6.6 work without conversion.
 
 [Testing on hardware](#how-to-contribute) · [Performance and memory measurements](#repeated-read-performance) · [Roadmap](docs/roadmap.md) · [Version history](docs/history.md)
 
@@ -19,7 +21,7 @@ If you have `vantcore-v4.img` from 0.6.3.x, `vantcore-v3.img` from 0.6.2, or `va
 <details>
 <summary>Check file persistence and repeated reads</summary>
 
-On a fresh volume, wait for `vantcore>` and enter these commands one at a time.
+On a fresh volume, wait for `vantcore:/>` and enter these commands one at a time.
 
 ```sh
 mkdir notes
@@ -36,13 +38,13 @@ ls /
 df
 ```
 
-After the second read, `hits` should increase while `misses` stays the same. Wait for the prompt, press Ctrl+A, then X. Start the kernel again from the same directory. Both `cat /notes/hello.txt` and `cat /backup.txt` should print both lines.
+After `cd notes`, the prompt should show `vantcore:/notes>`. After the second read, `hits` should increase while `misses` stays the same. Wait for the prompt, press Ctrl+A, then X. Start the kernel again from the same directory. Both `cat /notes/hello.txt` and `cat /backup.txt` should print both lines.
 
 </details>
 
 ## Platforms
 
-| Platform | Status in 0.6.6 | Checks performed |
+| Platform | Status in 0.6.7 | Checks performed |
 | --- | --- | --- |
 | QEMU `virt` · RV64 | Working | OpenSBI 1.7, one hart, ELF with 8 and 512 MiB, Image with 128 MiB. All three configurations passed page allocation, Sv39, task preemption, and access fault handling checks and reached the shell. With 8 MiB, four volumes on each of two temporary disks (MBR and GPT) retained their files after reboot. See [partition tests](#partitions-and-mount-points). |
 | MangoPi MQ-Pro · Allwinner D1 | Experimental build | The header and entry address were checked, and the Image matched the loadable ELF segments. A physical board boot is still unverified. There is no microSD driver yet. |
@@ -69,6 +71,10 @@ In QEMU, OpenSBI passes the hart ID and the device tree blob (DTB) address to th
 
 The [UART driver](boards/virt/console.c) waits for the transmitter to become ready before writing each character. On the MQ-Pro, the [UART0 driver](boards/mqpro/console.c) uses the port configured by the bootloader. The port carries boot messages and exception diagnostics. The [shell](kernel/shell.c) accepts lines of up to 1023 bytes over UART. Use Backspace to correct input. The `cp` command runs in U-mode. The other commands are shell built-ins.
 
+The prompt shows the current directory, for example `vantcore:/home/vetrelin>` or `vantcore:/p2/src>`. The [VFS](fs/vfs.c) follows parent links to obtain the physical path, so following a symbolic link shows its target. It caches the visible path until a directory change, a directory rename on the same volume, or a remount. A failed `cd` keeps the previous path. Paths longer than 64 characters show `...` and the last 61 characters. Use `pwd` for the full path. Without a mounted volume the prompt is `vantcore>`.
+
+Both UART drivers carry the same ANSI sequences. The shell uses cyan for the kernel name and symbolic links, green for directories, and red for errors. It resets the color before accepting input. If your terminal displays escape sequences literally, enter `color off`.
+
 | Command | Action |
 | --- | --- |
 | `ls [path]`, `pwd`, `cd [path]` | List a directory, print the current path, or change directories |
@@ -88,8 +94,9 @@ The [UART driver](boards/virt/console.c) waits for the transmitter to become rea
 | `df` | For the current volume, show the VantFS generation, free sectors, and file and directory count. Displays `read-only` after recovery |
 | `demo` | Run two U-mode tasks that take turns printing A and B |
 | `help` | List commands |
-| `clear` | Clear the ANSI terminal screen |
-| [`fetch`](kernel/fetch.c) | Display a cyan ASCII logo and system information |
+| `color off`, `color on` | Disable or enable ANSI output for this session. Colors are on at boot |
+| `clear` | Clear the ANSI terminal screen or scroll by 24 lines in plain text mode |
+| [`fetch`](kernel/fetch.c) | Display the ASCII logo and system information |
 
 `RAM` sums the sizes of all memory banks listed in the DTB, including occupied regions. It shows `unknown` if the data is unavailable. `Kernel` reports the kernel address range including the stack. Firmware supplies the `Hart ID`. `Ticks` counts timer interrupts handled at a target rate of 100 Hz. `Clock` shows seconds from the hardware counter. The kernel [parses the DTB](kernel/hardware.c) before starting the timer. `Model` comes from the root of the tree. `ISA` shows the part of hart 0's ISA string before the first underscore. `Harts` counts available CPU nodes. The kernel targets RV64 and uses only hart 0. The model in the banner identifies the build target.
 
@@ -160,7 +167,7 @@ At mount time, the kernel verifies CRC32 checksums across the entire reachable t
 
 Both generations may reference the same sectors. Damage to a shared block can affect both generations. Keep backups on separate storage.
 
-The [VirtIO Block driver](boards/virt/disk.c) uses modern VirtIO MMIO in QEMU and waits for each request to complete. Other boards need a driver implementing the same [block device interface](include/block.h).
+The [VirtIO Block driver](boards/virt/disk.c) uses modern VirtIO MMIO in QEMU and waits for each request to complete. Reads and writes have a two-second timeout. A flush can take up to ten seconds before the driver resets the device and reports a timeout. The [image builder](tools/mkfs.py) syncs the new file before boot so the first guest write does not have to flush the initial allocation. Other boards need a driver implementing the same [block device interface](include/block.h).
 
 ### Ownership and paths
 
@@ -220,7 +227,7 @@ During startup, the kernel executes `ebreak`. The [trap handler](arch/riscv/trap
 
 ### Timer and idle time
 
-The [system timer](arch/riscv/trap.c) requests an interrupt from OpenSBI every 10 ms. The handler increments the counter and schedules the next deadline. After 100 interrupts, the kernel checks page allocation and release, then proceeds to the `vantcore>` prompt. Between interrupts, the CPU executes `wfi` to wait for an event. The timer continues running after boot.
+The [system timer](arch/riscv/trap.c) requests an interrupt from OpenSBI every 10 ms. The handler increments the counter and schedules the next deadline. After 100 interrupts, the kernel checks page allocation and release, then proceeds to the shell prompt. Between interrupts, the CPU executes `wfi` to wait for an event. The timer continues running after boot.
 
 ## Memory and system load
 
@@ -228,13 +235,13 @@ We measure the kernel from the start of its code to the top of its stack. This s
 
 | Region, bytes | QEMU virt | MQ-Pro |
 | --- | ---: | ---: |
-| Code and Image header | 26,864 | 25,918 |
-| Constants and strings | 3,752 | 3,752 |
+| Code and Image header | 27,764 | 26,764 |
+| Constants and strings | 3,912 | 3,848 |
 | demo and cp code | 274 | 274 |
-| Global data | 3,912 | 3,848 |
+| Global data | 4,000 | 3,932 |
 | Stack reservation | 16,384 | 16,384 |
-| Alignment padding | 5,982 | 6,928 |
-| **Total** | **57,168** | **57,104** |
+| Alignment padding | 4,914 | 5,982 |
+| **Total** | **57,248** | **57,184** |
 
 The Sv39 page tables and physical page bitmap sit outside this range. In QEMU with 128 or 512 MiB, the tables use 6 pages (24 KiB) and the VirtIO queue uses one page. On a 4 MiB volume with one file, VantFS allocates two pages for the sector bitmap and directory cache. Before the read cache fills, `In use` shows a total of 9 pages (36 KiB). With 512 MiB, reading a small file brings this to 10 pages (40 KiB). The read cache adds 0 to 16 KiB per volume.
 
@@ -248,16 +255,37 @@ In QEMU, OpenSBI separately reports a firmware size of 317 KB. The device tree a
 
 CPU load, power consumption, and the QEMU process's memory usage on the host have yet to be measured. No measurements are available for Vantcore Desktop.
 
+### Stress and recovery tests
+
+The [native tests](tests/storage.c) link the kernel's VFS and VantFS driver to a simulated 4 MiB disk. We ran them on Windows with GCC. Two deterministic workloads ran with the read cache both enabled and disabled. All four runs of 10,000 mixed operations passed. Every 47 iterations and at the end of each run, the test remounted the volume and checked all 20 names, file lengths, and contents against independent byte arrays. Deleting the remaining files and remounting left only the two root sectors allocated.
+
+The driver also passed 65 injected errors during writes, 215 during staged copies, and 30 during renames. A separate power loss test recorded the 14 writes and flushes needed to append 4 KiB to a 15.5 KiB file as it switched to indexed storage. At each step it replayed four scenarios for pending writes. The simulated disk retained all of them, lost all of them, kept alternating sectors, or wrote only the first seven bytes of the last sector. All 56 cases recovered either the old file or the complete update, with the neighboring file intact. A torn root caused a read-only mount. These checks assume the device honors completed flushes. Physical power loss remains untested.
+
+### VantFS and ext4 space usage
+
+The [comparison](tests/compare.py) used fresh 32 MiB images with identical file names and contents on [Ubuntu 24.04 with e2fsprogs 1.47.0](https://github.com/vetrelin/vantcore/actions/runs/50039813493). Each row is a separate image pair. Used space includes filesystem metadata. Growth subtracts the empty image of the same format.
+
+| Files | Bytes per file | VantFS used (KiB) | VantFS growth (KiB) | ext4 used (KiB) | ext4 growth (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 1 | 0 | 5,172 | 0 |
+| 1,024 | 6 | 529 | 528 | 9,288 | 4,116 |
+| 256 | 4,096 | 1,157 | 1,156 | 6,200 | 1,028 |
+| 8 | 131,072 | 1,045.5 | 1,044.5 | 6,196 | 1,024 |
+
+The [VantFS builder](tools/fsck.py) packs live 512-byte sectors consecutively. The test counts those sectors, including both roots, and reads back both generations. The ext4 image uses a journal, 4 KiB blocks, 4,096 inodes of 256 bytes each, no reserved percentage, and no inline data. The test reads block counts with `dumpe2fs`, runs `e2fsck`, and extracts the files with `debugfs` to check every byte.
+
+VantFS stored the six-byte payloads inside their inodes. In this ext4 configuration each required a separate block. The two larger workloads each held 1 MiB of data and grew less on ext4, which had already allocated its inode table. These offline measurements depend on format settings. They do not measure write latency, throughput, or the temporary space needed for a running filesystem to commit an update.
+
 ### Repeated read performance
 
-The [benchmark](tests/fs.py) ran on Windows with QEMU 11.0.1 `virt`, an ELF kernel, one RV64 hart, 8 MiB of guest RAM, VirtIO Block, and a temporary 4 MiB image. The benchmark ran five pairs of tests, clearing the VantFS cache before each measurement. Each timed interval covered 16 cycles of opening, reading, and closing the same 4 KiB file in 512-byte chunks, totaling 64 KiB. Timing used `rdtime` at 10 MHz with no UART output during the interval.
+The [benchmark](tests/fs.py) ran on Vantcore 0.6.7 under Windows with QEMU 11.0.1 `virt`, an ELF kernel, one RV64 hart, 8 MiB of guest RAM, VirtIO Block, and a temporary 4 MiB image. The benchmark ran five pairs of tests, clearing the VantFS cache before each measurement. Each timed interval covered 16 cycles of opening, reading, and closing the same 4 KiB file in 512-byte chunks, totaling 64 KiB. Timing used `rdtime` at 10 MHz with no UART output during the interval.
 
 | Read cache | Median time | Throughput | Hits / misses | Buffers | Total pages allocated |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Disabled | 23.181 ms | 2.70 MiB/s | 0 / 288 | 0 | 9 |
-| Enabled | 2.038 ms | 30.66 MiB/s | 279 / 9 | 8 KiB | 11 |
+| Disabled | 24.500 ms | 2.55 MiB/s | 0 / 288 | 0 | 9 |
+| Enabled | 2.089 ms | 29.92 MiB/s | 279 / 9 | 8 KiB | 11 |
 
-A second series of five pairs under the same conditions yielded medians of 25.122 ms with the cache disabled and 1.913 ms with it enabled. Hit and miss counts matched the first series.
+A second series of five pairs under the same conditions yielded medians of 31.000 ms with the cache disabled and 2.074 ms with it enabled. Hit and miss counts matched the first series.
 
 The cache holds all eight data sectors and the inode sector. Clearing it brings the count back to 9 pages in use. The host cache was left intact. These results cover repeated reads of a small file in the emulator. The test did not measure writes, sequential reads of large files, or microSD performance.
 
@@ -302,23 +330,25 @@ riscv64-unknown-elf-readelf -lW vantcore.elf
 make test
 make test-storage
 make test-partitions
+# Linux with e2fsprogs, no mount or root access required
+python3 tests/compare.py
 # After building, run only the cache checks and five pairs of measurements
 python3 tests/fs.py --cache
 make run
 ```
 
-The [integration test](tests/fs.py) uses temporary images and restarts QEMU between runs. It checks persistence, copying through system calls, handling of insufficient space, recovery from the previous directory, and booting without a disk. It requires Python 3.9 or later. On Windows with the Python Launcher installed, run `py -3 tests/fs.py` after building. The test also covers migration from VantFS v1–v3, recovery to a new file, permissions, symbolic links, timestamps, and retrying a copy after freeing space.
+The [integration test](tests/fs.py) uses temporary images and restarts QEMU between runs. It checks prompt updates after moving a parent directory, following a symbolic link, entering a long path, or failing to change directories. It also checks the UART output with colors enabled and disabled. It checks persistence, copying through system calls, handling of insufficient space, recovery from the previous directory, and booting without a disk. It requires Python 3.9 or later. On Windows with the Python Launcher installed, run `py -3 tests/fs.py` after building. The test also covers migration from VantFS v1–v3, recovery to a new file, permissions, symbolic links, timestamps, and retrying a copy after freeing space.
 
-The [driver test](tests/storage.c) builds with the host's standard GCC. Version 0.6.6 passed 65 simulated failures during file writes, 215 during copies, and 30 during renames. The tests covered cache hits, eviction, stopping cache growth under memory pressure, and uncached reads. Separate checks covered all three storage layout transitions, cache release, and 3,000 mixed operations with content verification. On a disk with 906 files, the test deleted every other file, grew the first to 1 MiB, and checked the remaining files after remounting. The driver was also tested with 4,096 files. In QEMU with 8 MiB of RAM, the tests read the last sector of a 1 GiB volume, appended data, rebooted, and deleted the file. Power loss on a physical board has yet to be tested.
+The [driver test](tests/storage.c) builds with the host's standard GCC. See [stress and recovery tests](#stress-and-recovery-tests) for the fault counts and workload. The tests covered cache hits, eviction, stopping cache growth under memory pressure, and uncached reads. Separate checks covered all three storage layout transitions and cache release. On a disk with 906 files, the test deleted every other file, grew the first to 1 MiB, and checked the remaining files after remounting. The driver was also tested with 4,096 files. In QEMU with 8 MiB of RAM, the tests read the last sector of a 1 GiB volume, appended data, rebooted, and deleted the file.
 
 The kernel range starts at the address of the first LOAD segment and ends at the address of the last LOAD segment plus its MemSiz. Debug sections are never loaded into guest RAM.
 
 After the OpenSBI messages, expect the following output. The address varies by build.
 
 ```text
-Vantcore 0.6.6 | RV64 | QEMU virt
+Vantcore 0.6.7 | RV64 | QEMU virt
 hart 0 | BSS OK | DTB magic OK
-Breakpoint at 0x00000000802058d8
+Breakpoint at 0x0000000080205aa8
 Breakpoint resumed
 Timer: 100 ticks
 Physical pages: OK
@@ -328,7 +358,7 @@ Isolation: B B B
 U-mode: OK
 VantFS mounted at /
 Type help for commands.
-vantcore>
+vantcore:/>
 ```
 
 To exit, press Ctrl+A, then X.

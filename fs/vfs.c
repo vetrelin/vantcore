@@ -5,6 +5,7 @@
 static const struct fs_ops *fs;
 static unsigned cwd, cwd_volume, selected, mounted;
 static char labels[MAX_VOLUMES][5];
+static const char *prompt_path;
 
 static void select_volume(unsigned index)
 {
@@ -62,6 +63,7 @@ int vfs_mount(const struct fs_ops *ops)
 {
     fs = ops;
     cwd = cwd_volume = 0;
+    prompt_path = 0;
     mounted = !!ops;
     labels[0][0] = 0;
     select_volume(0);
@@ -248,7 +250,10 @@ int vfs_rename(const char *src, const char *dst)
     if (next != NOT_FOUND) return next == n ? 0 : next < 0 ? next : EXISTS;
     rc = can_insert(&to,fs->kind(n),actor);
     if (rc < 0) return rc;
-    return fs->rename_node(n,to.dir,to.name);
+    rc = fs->rename_node(n,to.dir,to.name);
+    if (!rc && selected == cwd_volume && fs->kind(n) == DIR_NODE)
+        prompt_path = 0; // A parent of the working directory may have moved.
+    return rc;
 }
 
 static int directory(const char *path, unsigned access)
@@ -266,6 +271,7 @@ int vfs_cd(const char *path)
     if (n < 0) return n;
     cwd = n;
     cwd_volume = selected;
+    prompt_path = 0;
     return 0;
 }
 
@@ -275,6 +281,41 @@ int vfs_info(struct fs_info *out)
     select_volume(cwd_volume);
     fs->info(out);
     return 0;
+}
+
+// Cache only the visible suffix. Printing a prompt must not refill a cleared
+// read cache, or add disk reads to commands such as bench and cache.
+const char *vfs_prompt_path(void)
+{
+    static char buffer[65];
+    if (!fs) return 0;
+    if (prompt_path) return prompt_path;
+    select_volume(cwd_volume);
+    char *p = buffer + sizeof buffer - 1;
+    unsigned n = cwd;
+    if (!n && !cwd_volume) return "/";
+    for (;;) {
+        char name[NAME_MAX_V+1];
+        const char *part = labels[cwd_volume];
+        if (n) {
+            if (fs->name(n,name) < 0) return "?";
+            part = name;
+        }
+        unsigned len = 0;
+        while (part[len]) ++len;
+        if (len + 1 > (unsigned)(p-buffer)) {
+            while (p > buffer) *--p = part[--len];
+            memcpy(buffer,"...",3);
+            break;
+        }
+        while (len) *--p = part[--len];
+        *--p = '/';
+        if (!n) break;
+        n = fs->parent(n);
+        if (!n && !cwd_volume) break;
+    }
+    prompt_path = p;
+    return p;
 }
 
 int vfs_pwd(void)

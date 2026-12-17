@@ -21,8 +21,13 @@ static char *token(char **rest)
 
 static void emit(const char *name, int type)
 {
+    if (type != FILE_NODE) console_style(type == DIR_NODE ? ANSI_GREEN : ANSI_CYAN);
     print(name);
-    print(type == DIR_NODE ? "/\n" : type == LINK_NODE ? "@\n" : "\n");
+    if (type != FILE_NODE) {
+        console_putc(type == DIR_NODE ? '/' : '@');
+        console_style(ANSI_RESET);
+    }
+    print("\n");
 }
 
 static void count(unsigned long long n)
@@ -252,6 +257,6 @@ int vfs_command(char *line)
     int rc = line[0] == 'a' && line[1] == 's' && line[2] == ' ' ? run_as(line+3) : command(line);
     if (rc == UNKNOWN_COMMAND) return 0;
     if (rc < CROSS_VOLUME) rc = IO_ERROR;
-    if (rc < 0) { print(errors[-rc]); print("\n"); }
+    if (rc < 0) console_error(errors[-rc]);
     return 1;
 }

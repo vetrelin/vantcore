@@ -42,6 +42,21 @@ static int read_block(unsigned long b, void *p)
     return 1;
 }
 
+// Record a successful transaction independently of the I/O error injector.
+// BLOCKS is outside the disk and marks a completed flush.
+struct event { unsigned long block; unsigned char data[SECTOR]; };
+static struct event log_entries[32];
+static unsigned recording, recorded;
+
+static void record(unsigned long block, const void *data)
+{
+    if (!recording) return;
+    assert(recorded < sizeof log_entries/sizeof log_entries[0]);
+    struct event *e = &log_entries[recorded++];
+    e->block = block;
+    if (data) memcpy(e->data,data,SECTOR);
+}
+
 static int write_block(unsigned long b, const void *p)
 {
     assert(b < BLOCKS);
@@ -49,11 +64,17 @@ static int write_block(unsigned long b, const void *p)
         memcpy(media+b*SECTOR,p,torn);
         return 0;
     }
+    record(b,p);
     memcpy(media+b*SECTOR,p,SECTOR);
     return 1;
 }
 
-static int flush(void) { return ++step != fail; }
+static int flush(void)
+{
+    if (++step == fail) return 0;
+    record(BLOCKS,NULL);
+    return 1;
+}
 static struct block dev = {BLOCKS,read_block,write_block,flush};
 
 static void mount_disk(void)
@@ -148,6 +169,77 @@ static void failures(void)
     mount_disk();
     assert(fs->remove(n) == 0);
     printf("%d fault injections passed\n", events*5);
+}
+
+enum { DROP, KEEP, ALTERNATE, TORN, POLICIES };
+
+// Stop after each I/O. Only writes covered by the last flush are guaranteed
+// durable. Later sectors can be absent, reordered or partially written.
+static void replay(unsigned end, unsigned policy)
+{
+    unsigned durable = 0;
+    for (unsigned i = 0; i < end; ++i)
+        if (log_entries[i].block == BLOCKS) durable = i+1;
+    memcpy(media,snapshot,BYTES);
+    for (unsigned i = 0; i < end; ++i) {
+        const struct event *e = &log_entries[i];
+        if (e->block == BLOCKS) continue;
+        unsigned len = SECTOR;
+        if (i >= durable) {
+            if (policy == DROP || (policy == ALTERNATE && (i-durable)%2 == 0)) continue;
+            if (policy == TORN && i == end-1) len = 7;
+        }
+        memcpy(media+e->block*SECTOR,e->data,len);
+    }
+}
+
+static void power_loss(void)
+{
+    // One append promotes a direct file to an indexed file. A torn new root
+    // must not expose the new index, a partial suffix or an unrelated change.
+    enum { PREFIX = 31*SECTOR, TOTAL = PREFIX+PAGE_SIZE };
+    for (unsigned i = 0; i < TOTAL; ++i) model[i] = (i*37+i/97)%251;
+    assert(vfs_store("other","keep",4,0) == 4);
+    int n = fs->create(0,"item",FILE_NODE,NULL,0,(struct identity){0});
+    assert(n == 2);
+    for (unsigned i = 0; i < PREFIX; i += PAGE_SIZE) {
+        unsigned len = PREFIX-i > PAGE_SIZE ? PAGE_SIZE : PREFIX-i;
+        assert(fs->write(n,i,model+i,len,0) == (int)len);
+    }
+    struct fs_info before, after, actual;
+    fs->info(&before);
+    memcpy(snapshot,media,BYTES);
+    recorded = 0;
+    recording = 1;
+    assert(fs->write(n,PREFIX,model+PREFIX,PAGE_SIZE,0) == PAGE_SIZE);
+    recording = 0;
+    fs->info(&after);
+    assert(after.generation == before.generation+1);
+    assert(recorded >= 4 && log_entries[recorded-3].block == BLOCKS);
+    assert(log_entries[recorded-2].block < 2 && log_entries[recorded-1].block == BLOCKS);
+    for (unsigned i = 0; i < recorded-3; ++i)
+        assert(log_entries[i].block >= 2 && log_entries[i].block < BLOCKS);
+
+    for (unsigned end = 1; end <= recorded; ++end) {
+        for (unsigned policy = 0; policy < POLICIES; ++policy) {
+            replay(end,policy);
+            mount_disk();
+            fs->info(&actual);
+            int pending_root = end == recorded-1;
+            int committed = end == recorded || (pending_root && policy == KEEP);
+            struct fs_info expected = committed ? after : before;
+            assert(actual.generation == expected.generation && actual.nodes == expected.nodes);
+            assert(actual.available == expected.available);
+            assert(actual.degraded == (pending_root && policy == TORN));
+            assert(fs->lookup(0,"item") == n && fs->lookup(0,"other") == 1);
+            verify(1,"keep",4);
+            verify(n,model,committed ? TOTAL : PREFIX);
+            if (actual.degraded) assert(fs->remove(n) == READ_ONLY);
+        }
+    }
+    assert(!fs->remove(n) && !fs->remove(1));
+    printf("%u power loss cases passed (%u writes and flushes, %u policies)\n",
+           recorded*POLICIES,recorded,POLICIES);
 }
 
 static void layouts(void)
@@ -319,7 +411,7 @@ static void boundaries(void)
     printf("unaligned writes across 512 B, 32 KiB and 2 MiB passed\n");
 }
 
-static unsigned seed = 0x7f31ae2u;
+static unsigned seed;
 
 static unsigned sample(unsigned bound)
 {
@@ -327,50 +419,68 @@ static unsigned sample(unsigned bound)
     return (seed >> 8) % bound;
 }
 
-static void workload(void)
+static void workload(unsigned initial, int cache)
 {
-    // Compare writes against independent byte arrays, including after remount.
-    enum { FILES = 20, CAP = 64*1024 };
+    // Use the same sequence with and without caching. Check the entire
+    // namespace against the byte model after each simulated restart.
+    enum { FILES = 20, CAP = 64*1024, OPERATIONS = 10000 };
     unsigned ids[FILES] = {0}, sizes[FILES] = {0};
-    for (unsigned i = 0; i < 3000; ++i) {
+    seed = initial;
+    vantfs_cache_clear(cache);
+    for (unsigned i = 1; i <= OPERATIONS; ++i) {
         unsigned k = sample(FILES);
         unsigned char *expected = model+k*CAP;
         char name[16];
         snprintf(name,sizeof name,"data%u",k);
-        if (!ids[k]) {
-            int n = fs->create(0,name,FILE_NODE,NULL,0,(struct identity){0});
-            assert(n > 0);
-            ids[k] = n;
-            sizes[k] = 0;
-        } else if (!sample(11)) {
+        if (ids[k] && !sample(11)) {
             assert(!fs->remove(ids[k]));
             ids[k] = 0;
             assert(fs->lookup(0,name) == NOT_FOUND);
-            continue;
+        } else {
+            if (!ids[k]) {
+                int n = fs->create(0,name,FILE_NODE,NULL,0,(struct identity){0});
+                assert(n > 0);
+                ids[k] = n;
+                sizes[k] = 0;
+            }
+            unsigned truncate = !sample(13) || sizes[k] > CAP-PAGE_SIZE;
+            unsigned off = truncate ? 0 : (sample(2) ? sizes[k] : sample(sizes[k]+1));
+            unsigned len = sample(PAGE_SIZE)+1;
+            for (unsigned j = 0; j < len; ++j) expected[off+j] = sample(256);
+            assert(fs->write(ids[k],off,expected+off,len,truncate) == (int)len);
+            if (truncate || off+len > sizes[k]) sizes[k] = off+len;
+            assert(fs->lookup(0,name) == (int)ids[k]);
+            verify(ids[k],expected,sizes[k]);
         }
-        unsigned truncate = !sample(13) || sizes[k] > CAP-PAGE_SIZE;
-        unsigned off = truncate ? 0 : (sample(2) ? sizes[k] : sample(sizes[k]+1));
-        unsigned len = sample(PAGE_SIZE)+1;
-        for (unsigned j = 0; j < len; ++j) expected[off+j] = sample(256);
-        assert(fs->write(ids[k],off,expected+off,len,truncate) == (int)len);
-        if (truncate || off+len > sizes[k]) sizes[k] = off+len;
-        if (!(i%47)) {
-            struct fs_info before, after;
-            fs->info(&before);
-            mount_disk();
-            fs->info(&after);
-            assert(before.available == after.available && before.nodes == after.nodes);
-            assert(!after.degraded);
+        if (i%47 && i != OPERATIONS) continue;
+        struct fs_info before, after;
+        fs->info(&before);
+        mount_disk();
+        vantfs_cache_clear(cache);
+        fs->info(&after);
+        assert(before.available == after.available && before.generation == after.generation);
+        unsigned live = 0;
+        for (unsigned j = 0; j < FILES; ++j) {
+            snprintf(name,sizeof name,"data%u",j);
+            int id = fs->lookup(0,name);
+            if (!ids[j]) assert(id == NOT_FOUND);
+            else {
+                assert(id == (int)ids[j]);
+                verify(ids[j],model+j*CAP,sizes[j]);
+                ++live;
+            }
         }
-        assert(fs->lookup(0,name) == (int)ids[k]);
-        verify(ids[k],expected,sizes[k]);
+        assert(!after.degraded && after.nodes == live && before.nodes == live);
+        if (!cache) assert(!vantfs_cache_stats().pages);
     }
     for (unsigned k = 0; k < FILES; ++k)
         if (ids[k]) assert(!fs->remove(ids[k]));
+    mount_disk();
     struct fs_info s;
     fs->info(&s);
-    assert(!s.nodes && s.available == BLOCKS-2);
-    printf("3000 mixed operations passed, all blocks reclaimed\n");
+    assert(!s.nodes && s.available == BLOCKS-2 && pages == 1);
+    printf("%d mixed operations passed (seed %#x, cache %s), all blocks reclaimed\n",
+           OPERATIONS,initial,cache ? "on" : "off");
 }
 
 static void permissions(void)
@@ -529,6 +639,7 @@ int main(int argc, char **argv)
     mount_disk();
     cache_checks();
     failures();
+    power_loss();
     layouts();
     staged_copy();
     density();
@@ -536,7 +647,10 @@ int main(int argc, char **argv)
     rename_failures();
     links();
     boundaries();
-    workload();
+    for (int cache = 0; cache <= 1; ++cache) {
+        workload(0x7f31ae2u,cache);
+        workload(0xa61e42d9u,cache);
+    }
     fragmentation();
     memset(media,0,1024);
     assert(!vantfs_mount(&dev) && !pages);

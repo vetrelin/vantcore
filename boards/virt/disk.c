@@ -2,6 +2,7 @@
 #include "block.h"
 #include "board.h"
 #include "memory.h"
+#include "trap.h"
 
 // Modern virtio-mmio, split queue. One request at a time, polled completion.
 typedef unsigned long u64;
@@ -43,8 +44,11 @@ static int request(unsigned type, u64 sector)
     REG(0x50) = 0;
     fence();
     u64 start = clock_now();
+    // A flush can wait for host writes beyond the current sector.
+    u64 timeout = (type == FLUSH ? 10 : 2) * timer_frequency();
     while (q->used.idx == pos) {
-        if (clock_now() - start > 2 * timer_frequency()) {
+        if (clock_now() - start > timeout) {
+            print(type == FLUSH ? "VirtIO: flush timed out\n" : "VirtIO: request timed out\n");
             REG(0x70) = 0;
             q = 0; // keep the DMA page reserved
             return 0;

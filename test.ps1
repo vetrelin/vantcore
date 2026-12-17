@@ -23,9 +23,9 @@ function Test-VantcoreBoot($image, $ram) {
     try {
         for ($i = 0; $i -lt 100; $i++) {
             Start-Sleep -Milliseconds 100
-            if (Select-String -Path boot.log -SimpleMatch 'vantcore>' -Quiet) {
-                $log = Get-Content boot.log -Raw
-                if ($log -notmatch 'Vantcore 0\.6\.6 \| RV64 \| QEMU virt\s+hart 0 \| BSS OK \| DTB magic OK\s+Breakpoint at 0x[0-9a-f]+\s+Breakpoint resumed\s+Timer: 100 ticks\s+Physical pages: OK\s+Sv39: translation OK\s+Round robin: (?:[AB] ){6}\s+Isolation: (?:B ){3}\s+U-mode: OK\s+Disk: unavailable\s+Type help for commands\.\s+vantcore>') {
+            $log = (Get-Content boot.log -Raw) -replace '\x1b\[[0-9;]*m', ''
+            if ($log -match 'vantcore>') {
+                if ($log -notmatch 'Vantcore 0\.6\.7 \| RV64 \| QEMU virt\s+hart 0 \| BSS OK \| DTB magic OK\s+Breakpoint at 0x[0-9a-f]+\s+Breakpoint resumed\s+Timer: 100 ticks\s+Physical pages: OK\s+Sv39: translation OK\s+Round robin: (?:[AB] ){6}\s+Isolation: (?:B ){3}\s+U-mode: OK\s+Disk: unavailable\s+Type help for commands\.\s+vantcore>') {
                     throw 'Unexpected boot sequence'
                 }
                 Get-Content boot.log -Tail 12

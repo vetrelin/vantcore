@@ -25,13 +25,14 @@ static int pixel(unsigned x, unsigned y)
 static void logo_row(unsigned row)
 {
     unsigned y = row * 3;
-    print("\033[1;36m");
+    console_style(ANSI_CYAN);
     for (unsigned col = 0; col < 44; ++col) {
         unsigned x = (col * 66 + 21) / 43;
         console_putc(pixel(x,y+1) ? '#' : pixel(x,y) ? '\'' :
                      pixel(x,y+2) ? '_' : ' ');
     }
-    print("\033[0m  ");
+    console_style(ANSI_RESET);
+    print("  ");
 }
 
 void fetch(unsigned long hart)
@@ -42,7 +43,11 @@ void fetch(unsigned long hart)
     for (unsigned i = 0; i < 13; ++i) {
         logo_row(i);
         switch (i) {
-        case 1: print("\033[1;36mVantcore " VERSION "\033[0m"); break;
+        case 1:
+            console_style(ANSI_CYAN);
+            print("Vantcore " VERSION);
+            console_style(ANSI_RESET);
+            break;
         case 2: print("---------------------"); break;
         case 3: print("Model     "); print(*hardware->model ? hardware->model : "unknown"); break;
         case 4: print("ISA       "); print(*hardware->isa ? hardware->isa : "unknown"); break;

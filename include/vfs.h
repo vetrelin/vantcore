@@ -73,6 +73,7 @@ int vfs_remove(const char *path, int directory);
 int vfs_cd(const char *path);
 int vfs_info(struct fs_info *out);
 int vfs_pwd(void);
+const char *vfs_prompt_path(void);
 int vfs_list(const char *path, emit_fn emit);
 void vfs_init_files(struct files *files);
 void vfs_close_all(struct files *files);

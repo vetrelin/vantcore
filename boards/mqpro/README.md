@@ -35,7 +35,7 @@ mmc list
 ls mmc 0:1 /
 ```
 
-The example below assumes the card appears as `mmc 0:1` and both files are in the partition's root directory. Adjust the device number, partition, and paths to match the output. Both `kernel_addr_r` and `fdt_addr_r` must be set and point to free, non-overlapping RAM regions. Keep the DTB outside the kernel range of 0x40200000–0x4020df0f for this build. Stop if the memory map differs or any command fails.
+The example below assumes the card appears as `mmc 0:1` and both files are in the partition's root directory. Adjust the device number, partition, and paths to match the output. Both `kernel_addr_r` and `fdt_addr_r` must be set and point to free, non-overlapping RAM regions. Keep the DTB outside the kernel range of 0x40200000–0x4020df5f for this build. Stop if the memory map differs or any command fails.
 
 ```text
 load mmc 0:1 ${kernel_addr_r} /vantcore-mqpro.Image
@@ -45,9 +45,11 @@ booti ${kernel_addr_r} - ${fdt_addr_r}
 
 U-Boot should place the kernel 2 MiB above the start of RAM (0x40000000). The kernel expects hart ID 0 in `a0` and a pointer to the DTB in `a1`. The timer uses the frequency from the DTB with a 24 MHz fallback. UART0 uses address 0x02500000 with a register stride of 4 bytes.
 
-A successful boot starts with `Vantcore 0.6.6 | RV64 | MangoPi MQ-Pro`. About a second after `Breakpoint resumed`, expect `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable`, and `vantcore>`. The kernel has no microSD driver yet. U-Boot reads the card only during boot. The commands above leave the saved U-Boot environment unchanged.
+A successful boot starts with `Vantcore 0.6.7 | RV64 | MangoPi MQ-Pro`. About a second after `Breakpoint resumed`, expect `Timer: 100 ticks`, `Physical pages: OK`, `Sv39: translation OK`, `U-mode: OK`, `Disk: unavailable`, and `vantcore>`. The kernel has no microSD driver yet. U-Boot reads the card only during boot. The commands above leave the saved U-Boot environment unchanged.
 
 ## First checks on the board
+
+The [shell](../../kernel/shell.c) sends ANSI colors over the existing serial connection. Use `color off` for a plain text log and `color on` to restore colors. The prompt will include a working directory once a filesystem is mounted.
 
 Capture the UART log from power-on. When the prompt appears, run `fetch`, `demo`, `fetch`, and `df` in that order. Check that the reported memory matches your board and that `Ticks` increases. After `Both tasks exited`, the `In use` page count should return to its initial value. For this build, `df` should report `No filesystem mounted`. Reboot the board to return to the usual system.
 

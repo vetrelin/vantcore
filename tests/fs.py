@@ -1,7 +1,9 @@
 """Integration test: fresh raw disk, separate QEMU processes, no user image."""
 import contextlib
+import os
 import pathlib
 import queue
+import re
 import threading
 import uuid
 import struct
@@ -12,6 +14,9 @@ import time
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+SGR = re.compile(rb"\x1b\[[0-9;]*m")
+PROMPT = re.compile(rb"(?m)^(?:\x1b\[2J\x1b\[H)?((?:\x1b\[[0-9;]*m)?vantcore"
+                    rb"(?::(?:\x1b\[[0-9;]*m)?[!-~]+)?(?:\x1b\[[0-9;]*m)?> )\Z")
 
 
 @contextlib.contextmanager
@@ -50,7 +55,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
 
         def receive():
             data = bytearray()
-            while not data.endswith(b"vantcore> "):
+            while not (data.endswith(b"> ") and PROMPT.search(data)):
                 chunk = rx.read(4096)
                 if not chunk:
                     break
@@ -67,8 +72,11 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
                 data = output.get(timeout=30)
             except queue.Empty:
                 raise TimeoutError(line) from None
-            assert data.endswith(b"vantcore> "), (line, data[-700:])
-            text = data.decode().replace("\r", "").removesuffix("vantcore> ")
+            match = PROMPT.search(data)
+            assert match, (line, data[-700:])
+            run.raw = bytes(data)
+            run.prompt = SGR.sub(b"", match[1]).decode()
+            text = SGR.sub(b"", data[:match.start(1)]).decode().replace("\r", "")
             if line is None:
                 return text
             assert text.startswith(line + "\n"), text
@@ -78,7 +86,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.6 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.7 | RV64 | QEMU virt" in log
             yield run
         finally:
             vm.kill()
@@ -317,11 +325,14 @@ def last_sector(tmp):
         disk.write(header(b"VFS5", 2097152, bytes(472)+ref(2, page))+page+group)
         disk.seek(2097151*512)
         disk.write(inode)
+        disk.flush()
+        os.fsync(disk.fileno())
     fsck(big)
     with boot(big, 8) as run:
         assert "inode 58368" in run("stat edge")
         assert run("cat edge") == "ok\n"
-        assert not run("append edge more")
+        result = run("append edge more")
+        assert not result, result
     with boot(big, 8) as run:
         assert run("cat edge") == "ok\nmore\n"
         assert not run("rm edge")
@@ -366,7 +377,45 @@ def cache_test(tmp):
     fsck(disk)
 
 
+def console_test(tmp):
+    disk = tmp/"shell.img"
+    create(disk)
+    with boot(disk, 8) as run:
+        assert run.prompt == "vantcore:/> "
+        assert b"\x1b[1;36mvantcore:\x1b[1;32m/\x1b[0m> " in run.raw
+        assert not run("mkdir home") and run("cd hom") == "Not found\n"
+        assert b"\x1b[1;31mNot found\x1b[0m" in run.raw and run.prompt == "vantcore:/> "
+        assert not run("cd home") and run.prompt == "vantcore:/home> "
+        assert not run("mkdir vetrelin") and not run("cd vetrelin")
+        assert run.prompt == "vantcore:/home/vetrelin> "
+        print(run.prompt + "pwd", run("pwd").strip(), flush=True)
+        assert not run("write hello.txt Hello from Vantcore!")
+        assert not run("append hello.txt My first operating system")
+        assert run("cat hello.txt") == "Hello from Vantcore!\nMy first operating system\n"
+        assert "pages 0 hits 0 misses 0" in run("cache clear")
+        assert "pages 0 hits 0 misses 0" in run("cache")
+        assert not run("mv /home /users")
+        assert run.prompt == "vantcore:/users/vetrelin> "
+        assert not run("ln -s /users/vetrelin /alias")
+        assert not run("cd ..") and run.prompt == "vantcore:/users> "
+        assert not run("cd /alias") and run.prompt == "vantcore:/users/vetrelin> "
+        assert "users/" in run("ls /") and b"\x1b[1;32musers/\x1b[0m" in run.raw
+        assert b"\x1b[1;36malias@\x1b[0m" in run.raw
+        for line in ("color off", "ls /", "cd missing", "fetch", "clear", "unknown"):
+            run(line)
+            assert b"\x1b" not in run.raw and run.prompt == "vantcore:/users/vetrelin> "
+        assert not run("color on") and run.raw.endswith(b"\x1b[0m> ")
+        assert not run("cd") and run.prompt == "vantcore:/> "
+        name = "x"*255
+        assert not run("mkdir " + name) and not run("cd " + name)
+        assert run.prompt == "vantcore:..." + name[-61:] + "> "
+        assert run("pwd") == "/" + name + "\n"
+        assert not run("cd /") and run.prompt == "vantcore:/> "
+    fsck(disk)
+
+
 def check(tmp):
+    console_test(tmp)
     cache_test(tmp)
     last_sector(tmp)
     hardware(tmp)
@@ -374,7 +423,8 @@ def check(tmp):
     subprocess.run([sys.executable, ROOT/"tools/mkfs.py", big, "--sectors", "2097152"], check=True)
     with boot(big, 8) as run:
         assert "2097150/2097152" in run("df")
-        assert not run("write hello large")
+        result = run("write hello large")
+        assert not result, result
     with boot(big, 8) as run:
         assert run("cat hello") == "large\n"
     fsck(big)
@@ -449,7 +499,10 @@ def check(tmp):
         assert "No filesystem" in run("touch x")
     assert disk.read_bytes() == raw
     with boot(None, 512, status="Disk: unavailable") as run:
+        assert run.prompt == "vantcore> "
         assert "No filesystem" in run("ls")
+        assert not run("color off") and run.raw.endswith(b"\nvantcore> ")
+        assert not run("color on") and run.raw.endswith(b"\x1b[0m> ")
         assert "No filesystem" in run("stat /")
         assert "RAM       512 MiB" in run("fetch")
         assert "Both tasks exited" in run("demo")
