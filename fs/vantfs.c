@@ -3,11 +3,11 @@
 #include "trap.h"
 #include "kstring.h"
 
-// VantFS v5. Each on-disk structure occupies one little-endian sector.
+// VantFS v5 and v6. Each on-disk structure occupies one little-endian sector.
 // A reference checks the next sector with CRC32 (IEEE).
-enum { MAGIC = 0x35534656, DIRECT = 32, ROOTS = 60, GROUPS = DIRECT+(ROOTS-DIRECT)*64, SLOTS = 32, LIMIT = GROUPS*SLOTS,
-       FAN = 64, TOP = 31, MAX_BYTES = TOP*FAN*FAN*SECTOR,
-       MAP_BITS = PAGE_SIZE*8, MAPS = 64 };
+enum { V5 = 0x35534656, V6 = 0x36534656, DIRECT = 32, ROOTS = 60, GROUPS = DIRECT+(ROOTS-DIRECT)*64, SLOTS = 32, LIMIT = GROUPS*SLOTS,
+       FAN = 64, TOP = 31, V5_BYTES = TOP*FAN*FAN*SECTOR, V6_BYTES = 1u << 30,
+       MAP_BITS = PAGE_SIZE*8, MAPS = 64, V6_MAPS = 512 };
 struct ref { unsigned block, crc; };
 struct root {
     unsigned magic, crc, generation, sectors, reserved[4];
@@ -45,6 +45,7 @@ struct volume {
     struct root root;
     struct group *cache[(GROUPS+7)/8];
     unsigned char *map[MAPS];
+    unsigned char **extended;
     unsigned high, bank, available, count, cursor, readonly;
     int device_error;
     struct directory_index *names;
@@ -131,13 +132,28 @@ static int kind(unsigned n)
 
 static unsigned parent(unsigned n) { return n ? slot(n)->parent : 0; }
 
+static unsigned max_bytes(void)
+{
+    return vol->root.magic == V6 ? V6_BYTES : V5_BYTES;
+}
+
+// Keep the first GiB on the v5 fast path. Higher regions share one
+// pointer page, allocated only when a sector there becomes live.
+_Static_assert((V6_MAPS-MAPS)*sizeof(void *) <= PAGE_SIZE, "extended maps");
 static int mark(unsigned b, int take)
 {
     if (b < 2 || b >= vol->root.sectors) return 0;
-    if (!vol->map[b/MAP_BITS]) {
-        if (!take || !(vol->map[b/MAP_BITS] = page_alloc())) { vol->device_error = 1; return 0; }
+    unsigned i = b/MAP_BITS;
+    unsigned char **entry;
+    if (i < MAPS) entry = &vol->map[i];
+    else {
+        if (!vol->extended && take) vol->extended = page_alloc();
+        if (!vol->extended) { vol->device_error = 1; return 0; }
+        entry = &vol->extended[i-MAPS];
     }
-    unsigned char *p = &vol->map[b/MAP_BITS][b%MAP_BITS/8];
+    if (!*entry && take) *entry = page_alloc();
+    if (!*entry) { vol->device_error = 1; return 0; }
+    unsigned char *p = *entry + b%MAP_BITS/8;
     unsigned mask = 1u << (b%8);
     if (!!(*p & mask) == take) return 0;
     *p ^= mask;
@@ -346,13 +362,14 @@ static int walk(struct ref *refs, unsigned length, unsigned blocks, unsigned spa
 }
 
 // File length determines the representation. A reference covers either
-// a data sector, 64 sectors or 4096 sectors. Empty files have zero payload.
+// one sector or up to three index levels. Empty files have zero payload.
 static unsigned span(unsigned bytes)
 {
     if (bytes <= INLINE_BYTES) return 0;
     if (bytes <= TOP*SECTOR) return SECTOR;
     if (bytes <= TOP*FAN*SECTOR) return FAN*SECTOR;
-    return FAN*FAN*SECTOR;
+    if (bytes <= V5_BYTES) return FAN*FAN*SECTOR;
+    return FAN*FAN*FAN*SECTOR;
 }
 
 static int tree(struct inode *node, int take)
@@ -380,6 +397,12 @@ static void reset(void)
     for (unsigned i = 0; i < (GROUPS+7)/8; ++i) {
         if (vol->cache[i]) page_free(vol->cache[i]);
         vol->cache[i] = 0;
+    }
+    if (vol->extended) {
+        for (unsigned i = 0; i < V6_MAPS-MAPS; ++i)
+            if (vol->extended[i]) page_free(vol->extended[i]);
+        page_free(vol->extended);
+        vol->extended = 0;
     }
     for (unsigned i = 0; i < MAPS; ++i) {
         if (vol->map[i]) page_free(vol->map[i]);
@@ -460,7 +483,7 @@ static int validate(void)
             !read_name(&node,label) || !valid_name(label) || s->hash != hash(label) ||
             find_before(s->parent,label,n) != NOT_FOUND || node.flags ||
             node.attr.mode > 0777 || node.attr.reserved ||
-            node.size > MAX_BYTES || (s->type == DIR_NODE && node.size) ||
+            node.size > max_bytes() || (s->type == DIR_NODE && node.size) ||
             !tree(&node,1) || (s->type == LINK_NODE && !valid_link(n,node.size))) return 0;
         added(n,n);
     }
@@ -475,7 +498,9 @@ static int stage(struct transaction *tx, struct ref *r, const void *data)
 {
     if (!vol->available || tx->used == 18) return FULL;
     while (!mark(vol->cursor,1)) {
-        if (!vol->map[vol->cursor/MAP_BITS]) return FULL;
+        unsigned i = vol->cursor/MAP_BITS;
+        if (i < MAPS ? !vol->map[i] :
+            (!vol->extended || !vol->extended[i-MAPS])) return FULL;
         if (++vol->cursor == vol->root.sectors) vol->cursor = 2;
     }
     tx->added[tx->used] = vol->cursor;
@@ -646,7 +671,7 @@ static int change(struct transaction *tx, struct inode *node, unsigned off,
                   const unsigned char *data, unsigned len)
 {
     if (off > node->size) return BAD_PATH;
-    if (len > PAGE_SIZE || len > MAX_BYTES-off) return FULL;
+    if (len > PAGE_SIZE || len > max_bytes()-off) return FULL;
     unsigned previous = span(node->size);
     if (off+len > node->size) node->size = off+len;
     unsigned width = span(node->size);
@@ -860,7 +885,7 @@ static int remove_node(unsigned n)
 static void info(struct fs_info *s)
 {
     *s = (struct fs_info){vol->root.sectors,vol->available,vol->count,LIMIT,
-                          vol->root.generation,vol->readonly};
+                          vol->root.generation,vol->readonly,vol->root.magic == V6 ? 6 : 5};
 }
 
 static const struct fs_ops ops = {
@@ -878,15 +903,17 @@ static const struct fs_ops *mount_range(const struct block *dev, unsigned long s
     vol->disk = dev;
     vol->start = start;
     vol->length = length;
-    if (length < 8 || length > MAP_BITS*MAPS) return 0;
+    if (length < 8 || length > MAP_BITS*V6_MAPS) return 0;
     struct root h[2];
     int ok[2];
     for (unsigned i = 0; i < 2; ++i) {
         if (!read_sector(i,&h[i])) return 0;
-        ok[i] = h[i].magic == MAGIC && h[i].sectors == length &&
+        ok[i] = (h[i].magic == V6 || (h[i].magic == V5 && length <= MAP_BITS*MAPS)) &&
+                h[i].sectors == length &&
                 h[i].crc == checksum(&h[i]) && !(h[i].reserved[0] | h[i].reserved[1] |
                 h[i].reserved[2] | h[i].reserved[3]);
     }
+    if (ok[0] && ok[1] && h[0].magic != h[1].magic) return 0;
     vol->bank = ok[1] && (!ok[0] || (int)(h[1].generation-h[0].generation) > 0);
     vol->device_error = 0;
     vol->readonly = !ok[vol->bank^1];

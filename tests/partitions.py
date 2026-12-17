@@ -9,12 +9,16 @@ from fs import ROOT, boot, fsck
 
 sys.path.insert(0, str(ROOT/"tools"))
 from mkparts import create_disk
+from mkfs import empty_root
 
 
 def exercise(tmp, layout):
     image = tmp/(layout+".img")
     sizes = [512, 1024, 256, 128]
     starts = create_disk(image, layout, sizes)
+    with image.open("r+b") as disk:
+        disk.seek(starts[1]*512)
+        disk.write(empty_root(sizes[1], 6)*2)
     original = image.read_bytes()
     try:
         create_disk(image, layout, sizes)
@@ -27,7 +31,9 @@ def exercise(tmp, layout):
         assert "In use    10 pages" in run("fetch")
         for i, size in enumerate(sizes, 1):
             assert not run("cd " + ("/" if i == 1 else f"/p{i}"))
-            assert f"/{size} sectors free" in run("df")
+            info = run("df")
+            assert f"/{size} sectors free" in info
+            assert ("VantFS v6" if i == 2 else "VantFS v5") in info
             assert not run(f"write item value{i}")
             assert run("cat item") == f"value{i}\n"
         print(next(line for line in run("fetch").splitlines() if "In use" in line))

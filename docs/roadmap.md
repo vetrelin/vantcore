@@ -1,14 +1,14 @@
 # Vantcore roadmap
 
-The current version is 0.6.8. See the [version history](history.md) for earlier milestones. We test on physical boards as hardware becomes available.
+The current version is 0.6.9. See the [version history](history.md) for earlier milestones. We test on physical boards as hardware becomes available.
 
 | Version | Work |
 | --- | --- |
 | 0.6.5 | Implemented a VantFS read cache of up to 16 KiB and [measured memory usage and repeated read performance](../README.md#repeated-read-performance) in QEMU |
 | 0.6.6 | Implemented [GPT and MBR support](../README.md#partitions-and-mount-points) and verified four mounted volumes with independent caches in QEMU |
 | 0.6.7 | Added [a path prompt and optional colors](../README.md#serial-console), tested [VantFS under load and after simulated power loss](../README.md#stress-and-recovery-tests), and [compared space usage with ext4](../README.md#vantfs-and-ext4-space-usage) |
-| **0.6.8** | [Reduced memory use on empty volumes, mount work and redundant sector writes](../README.md#vantfs-on-small-boards) |
-| 0.6.9 | Design VantFS v6 for larger files and volumes, with a migration path from v5 |
+| 0.6.8 | [Reduced memory use on empty volumes, mount work and redundant sector writes](../README.md#vantfs-on-small-boards) |
+| **0.6.9** | Added VantFS v6, 8 GiB volumes, 1 GiB files and [migration from v5](../README.md#verification-and-migration) |
 | 0.6.10 | Add read-only snapshots and file recovery |
 | 0.6.11 | Explore rollback, reflinks and sparse files |
 | 0.6.12 | Evaluate optional compression and flash write reduction |

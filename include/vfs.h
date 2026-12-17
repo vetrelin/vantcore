@@ -22,7 +22,7 @@ struct file {
 };
 struct files { struct file slot[8]; struct identity actor; };
 typedef void (*emit_fn)(const char *, int);
-struct fs_info { unsigned sectors, available, nodes, limit, generation, degraded; };
+struct fs_info { unsigned sectors, available, nodes, limit, generation, degraded, version; };
 struct fs_ops {
     void (*info)(struct fs_info *out);
     int (*lookup)(unsigned parent, const char *name);

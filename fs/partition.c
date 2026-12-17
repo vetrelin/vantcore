@@ -108,11 +108,11 @@ int vfs_mount_disk(const struct block *dev)
     // Either raw root can survive independently. The final reference in
     // sector zero can coincidentally end in the MBR signature.
     int signature = sector[510] == 0x55 && sector[511] == 0xaa;
-    if (!signature || le32(sector) == 0x35534656)
+    if (!signature || le32(sector) == 0x35534656 || le32(sector) == 0x36534656)
         return vfs_mount(vantfs_attach(0,dev,0,dev->sectors));
     byte second[SECTOR];
     if (dev->sectors < 2 || !dev->read(1,second)) return 0;
-    if (le32(second) == 0x35534656 && le32(second+12) == dev->sectors)
+    if ((le32(second) == 0x35534656 || le32(second) == 0x36534656) && le32(second+12) == dev->sectors)
         return vfs_mount(vantfs_attach(0,dev,0,dev->sectors));
     struct extent *table = page_alloc();
     if (!table) return 0;

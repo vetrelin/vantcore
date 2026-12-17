@@ -1,14 +1,14 @@
-# VantFS v5 disk format
+# VantFS v5 and v6 disk formats
 
 Each sector holds 512 bytes. Integers are little-endian. Every reference consists of two 32-bit values, the sector number relative to the start of the volume and the CRC32 of all 512 bytes in that sector. A pair of zeros means there is no reference. CRC32 matches `zlib.crc32`.
 
 ## From the root to a file
 
-Sectors 0 and 1 hold the roots of two generations. A volume contains 8 to 2,097,152 sectors. The root addresses the first 32 groups directly and the next 1,792 through indexes. Each group holds 32 entries, for a total of 58,368 entries. The root directory has node number 0 and occupies no entry. Other node numbers follow the formula `1 + 32 * group + slot`, with both indexes starting at zero.
+Sectors 0 and 1 hold the roots of two generations. A volume contains at least 8 sectors. The upper limit is 2,097,152 sectors for v5 and 16,777,216 for v6. Both valid roots must agree on the format. The driver rejects mixed valid roots. The root addresses the first 32 groups directly and the next 1,792 through indexes. Each group holds 32 entries, for a total of 58,368 entries. The root directory has node number 0 and occupies no entry. Other node numbers follow the formula `1 + 32 * group + slot`, with both indexes starting at zero.
 
 | Structure | Offset | Field |
 | --- | ---: | --- |
-| Root | 0 | Four bytes containing `VFS5` |
+| Root | 0 | Four bytes containing `VFS5` or `VFS6` |
 | | 4 | Root CRC32. Set this field to zero when computing the checksum |
 | | 8 | Generation number, 32 bits |
 | | 12 | Disk size in sectors, 32 bits |
@@ -48,6 +48,7 @@ The file length fully determines how to interpret the last 248 bytes of the inod
 | 249–15,872 | References to data sectors | 512 B |
 | 15,873–1,015,808 | References to sectors containing 64 data references each | 32 KiB |
 | 1,015,809–65,011,712 | References through two index levels with 64 references per index | 2 MiB |
+| 65,011,713 to 1,073,741,824 (v6 only) | References through three index levels with 64 references per index | 128 MiB |
 
 All references past the end of the file are zero. Files cannot contain holes, and a sector cannot have multiple owners within one generation. When a file crosses a layout threshold, the kernel moves the existing bytes or references to the start of a new sector. The remaining file blocks stay in place.
 
@@ -67,13 +68,13 @@ Generation selection handles wraparound of the 32-bit counter. If the newer tree
 
 ## Snapshot design
 
-In v5, the two roots support commits and recovery. Old sectors become available for reuse after a successful write. A named snapshot would need to retain every block reachable from its root until the user deletes it.
+In v5 and v6, the two roots support commits and recovery. Old sectors become available for reuse after a successful write. A named snapshot would need to retain every block reachable from its root until the user deletes it.
 
 The proposed first implementation would support one read-only snapshot. A user could take a snapshot before an update, replace several files, and copy an older file back from the snapshot if necessary. Full-volume rollback and writable clones could follow later.
 
 1. In a new format version, store a reference to a separate, immutable, checksummed copy of the snapshot root. Commit snapshot creation and deletion with the same generation switch used for directory changes. The old driver must reject the new format.
 2. Validate each tree separately at mount time. Allow shared blocks across trees while continuing to reject duplicate references within a tree. For a single snapshot, try a separate allocation bitmap that grows on demand. On a 1 GiB volume, the additional bitmap would take at most 256 KiB, excluding bookkeeping structures.
 3. Retain snapshot blocks when modifying the live tree. Calculate free space from the union of the bitmaps. Reserve enough space to delete the snapshot even on a full volume. Release blocks unique to the snapshot only after the device confirms deletion.
-4. Update the image checker and recovery tools to handle both trees. Test failures at every commit step, sector reuse, corruption of one tree, and low memory. Compare mount time and page usage with v5.
+4. Update the image checker and recovery tools to handle both trees. Test failures at every commit step, sector reuse, corruption of one tree, and low memory. Compare mount time and page usage with both v5 and v6.
 
 A snapshot on the same device cannot protect against device failure. Keep a separate copy.

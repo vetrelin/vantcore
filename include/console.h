@@ -3,7 +3,7 @@ void console_putc(char c);
 
 int console_read(void);
 void shell(unsigned long hart);
-#define VERSION "0.6.8"
+#define VERSION "0.6.9"
 
 #define ANSI_CYAN  "\033[1;36m"
 #define ANSI_GREEN "\033[1;32m"

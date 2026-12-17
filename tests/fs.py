@@ -86,7 +86,7 @@ def boot(disk, memory=128, kernel="vantcore.elf", status="VantFS mounted at /", 
             log = run()
             assert "U-mode: OK" in log and status in log, log
             print(memory, kernel, status, flush=True)
-            assert "Vantcore 0.6.8 | RV64 | QEMU virt" in log
+            assert "Vantcore 0.6.9 | RV64 | QEMU virt" in log
             yield run
         finally:
             vm.kill()
@@ -414,7 +414,53 @@ def console_test(tmp):
     fsck(disk)
 
 
+def migration_v6(tmp):
+    old, new = tmp/"source.img", tmp/"target.img"
+    create(old)
+    with boot(old, 8) as run:
+        assert not run("mkdir work") and not run("write work/note original")
+        assert not run("ln -s work/note ref")
+    original = old.read_bytes()
+    fsck(old, "--to-v6", new, "--sectors", "8", succeeds=False)
+    assert not new.exists()
+    fsck(old, "--to-v6", new, "--sectors", "16384")
+    assert new.stat().st_size == 16384*512
+    fsck(old, "--to-v6", new, succeeds=False)
+    assert old.read_bytes() == original
+    with boot(new, 8) as run:
+        assert "VantFS v6" in run("df") and run("cat ref") == "original\n"
+        assert not run("append ref updated")
+    fsck(new)
+    with boot(new, 8) as run:
+        assert run("cat ref") == "original\nupdated\n"
+    raw = bytearray(new.read_bytes())
+    # Use a valid v5 header of the same size, not a damaged v6 header.
+    sys.path.insert(0, str(ROOT/"tools"))
+    from mkfs import empty_root
+    sys.path.pop(0)
+    mixed = empty_root(16384) + raw[512:]
+    new.write_bytes(mixed)
+    fsck(new, succeeds=False)
+    with boot(new, 8, status="Disk: invalid VantFS") as run:
+        assert "No filesystem" in run("touch blocked")
+    assert new.read_bytes() == mixed
+    raw[3] = ord("5")
+    new.write_bytes(raw)
+    fsck(new, "--copy", tmp/"recovered6.img")
+    with boot(new, 8) as run:
+        assert "read-only" in run("df") and run("cat ref") == "original\nupdated\n"
+    assert old.read_bytes() == original
+    fresh = tmp/"fresh6.img"
+    subprocess.run([sys.executable, ROOT/"tools/mkfs.py", fresh, "--version", "6"], check=True)
+    fsck(fresh)
+    with boot(fresh, 8) as run:
+        assert "VantFS v6" in run("df") and not run("write file ok")
+    fsck(fresh)
+    print("v5 to v6 migration, persistence and recovery passed", flush=True)
+
+
 def check(tmp):
+    migration_v6(tmp)
     console_test(tmp)
     cache_test(tmp)
     last_sector(tmp)

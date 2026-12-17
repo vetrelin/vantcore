@@ -1,4 +1,4 @@
-# Vantcore from first boot to 0.6.8
+# Vantcore from first boot to 0.6.9
 
 | Milestone | What changed | Scope and limitations |
 | --- | --- | --- |
@@ -17,5 +17,6 @@
 | 0.6.6 | [MBR and GPT scanning](../fs/partition.c), [mount points](../fs/vfs.c), per-volume caches, and [cross-volume tests](../tests/partitions.py) | One disk, up to four mounted VantFS volumes, no live remounts |
 | 0.6.7 | [Working directory and colors over UART](../README.md#serial-console), [stress and power loss tests](../tests/storage.c), and an [ext4 space comparison](../README.md#vantfs-and-ext4-space-usage) | Offline image comparison and simulated failures. The disk format remains v5 |
 | 0.6.8 | [Lazy sector bitmaps, faster empty mounts and reuse of unchanged sectors](../README.md#vantfs-on-small-boards) | VantFS v5, measured on a simulated disk and in QEMU |
+| 0.6.9 | [VantFS v6](vantfs.md), a third file index level, on-demand bitmap pointers and [v5 migration](../tools/fsck.py) | 8 GiB volumes and 1 GiB files. The launcher defaults to v5 |
 
 [Test conditions and resource usage](../README.md#memory-and-system-load) · [Roadmap](roadmap.md)

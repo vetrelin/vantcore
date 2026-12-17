@@ -174,7 +174,7 @@ static int command(char *line)
         struct fs_info s;
         int rc = vfs_info(&s);
         if (rc < 0) return rc;
-        print("VantFS v5  generation "); count(s.generation);
+        print("VantFS v"); count(s.version); print("  generation "); count(s.generation);
         print(s.degraded ? "  read-only\n" : "\n");
         count(s.available); print("/"); count(s.sectors); print(" sectors free (512 B)\n");
         count(s.nodes); print("/"); count(s.limit); print(" nodes used\n");

@@ -1,4 +1,4 @@
-"""Check both VantFS generations and optionally rebuild into a NEW v5 file."""
+"""Check both VantFS generations and optionally rebuild into a new v5 or v6 file."""
 import argparse
 import mmap
 import os
@@ -69,7 +69,7 @@ def levels(size):
         return 1
     if size <= 31*64*512:
         return 2
-    return 3
+    return 3 if size <= 31*64*64*512 else 4
 
 
 def indexed(image, bank, version):
@@ -102,7 +102,7 @@ def indexed(image, bank, version):
 
     def group_refs():
         for i, ref in enumerate(struct.iter_unpack("<II", root[32:])):
-            if version != b"VFS5" or i < 32:
+            if version not in (b"VFS5", b"VFS6") or i < 32:
                 yield i, ref
             elif ref != (0, 0):
                 for j, child in enumerate(struct.iter_unpack("<II", read(*ref))):
@@ -116,7 +116,7 @@ def indexed(image, bank, version):
                 continue
             parent, kind, key, b, crc = entry
             node = read(b, crc)
-            if version in (b"VFS4", b"VFS5"):
+            if version in (b"VFS4", b"VFS5", b"VFS6"):
                 attrs = struct.unpack_from("<4I2Q", node, 224)
                 long_name = struct.unpack_from("<II", node, 216)
                 if long_name != (0, 0):
@@ -133,6 +133,7 @@ def indexed(image, bank, version):
             name = bytes(label).split(b"\0")[0]
             size, flags = struct.unpack_from("<II", node, 256)
             require(not flags and crc32(name) == key, "invalid inode")
+            require(size <= (1 << 30 if version == b"VFS6" else 31*64*64*512), "file too large")
             depth = 3 if version == b"VFS2" else levels(size)
             if depth:
                 data = b"".join(walk(node[264:], size, 512*64**(depth-1)))
@@ -160,7 +161,11 @@ def v5(image, bank):
     return indexed(image, bank, b"VFS5")
 
 
-def rebuild(nodes, size):
+def v6(image, bank):
+    return indexed(image, bank, b"VFS6")
+
+
+def rebuild(nodes, size, version=5):
     image = bytearray(1024)
     groups = {}
 
@@ -174,7 +179,7 @@ def rebuild(nodes, size):
         group, index = divmod(n-1, 32)
         table = groups.setdefault(group, bytearray(512))
         refs = data
-        require(len(data) <= 31*64*64*512, "file too large for v5")
+        require(len(data) <= (1 << 30 if version == 6 else 31*64*64*512), "file too large")
         for _ in range(levels(len(data))):
             refs = b"".join(add(refs[i:i+512]) for i in range(0, len(refs), 512))
         label = name.ljust(224, b"\0") if len(name) < 216 else bytes(216)+add(name)
@@ -191,8 +196,8 @@ def rebuild(nodes, size):
     for i, sector in indexes.items():
         root[288+i*8:296+i*8] = add(sector)
     size = max(size, len(image)+1024)
-    require(size <= 1024*1024*1024, "rebuilt image too large")
-    struct.pack_into("<4sIII", root, 0, b"VFS5", 0, 0, size//512)
+    require(size <= (8 if version == 6 else 1) << 30, "rebuilt image too large")
+    struct.pack_into("<4sIII", root, 0, f"VFS{version}".encode(), 0, 0, size//512)
     struct.pack_into("<I", root, 4, crc32(root))
     image[:1024] = root*2
     return image, size
@@ -208,7 +213,8 @@ def save_new(dest, data, size, nodes):
             tmp.flush()
             os.fsync(tmp.fileno())
         with open(tmp.name, "rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as saved:
-            require(v5(saved, 0)[1] == nodes, "rebuilt data mismatch")
+            parse = v6 if saved[:4] == b"VFS6" else v5
+            require(parse(saved, 0)[1] == nodes, "rebuilt data mismatch")
         if os.name == "nt":
             os.rename(tmp.name, dest)
         else:
@@ -217,17 +223,33 @@ def save_new(dest, data, size, nodes):
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def check(path, dest, upgrade=False):
+def check(path, dest, upgrade=False, migrate=False, sectors=None):
     size = path.stat().st_size
-    require(4096 <= size <= 1024*1024*1024 and size % 512 == 0, "unsupported disk size")
+    require(4096 <= size <= 8 << 30 and size % 512 == 0, "unsupported disk size")
     with path.open("rb") as src, mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as image:
-        return inspect(image, size, dest, upgrade)
+        return inspect(image, size, dest, upgrade, migrate, sectors)
 
 
-def inspect(image, size, dest, upgrade):
+def inspect(image, size, dest, upgrade, migrate=False, sectors=None):
+    if sectors is not None:
+        require(migrate and size//512 <= sectors <= 16777216,
+                "--sectors requires --to-v6 and a size from the source length to 8 GiB")
     headers = (image[:4], image[512:516])
-    parser = next((read for magic, read in ((b"VFS5", v5), (b"VFS4", v4), (b"VFS3", v3), (b"VFS2", v2))
+    if set(headers) == {b"VFS5", b"VFS6"}:
+        valid = []
+        for off in (0, 512):
+            root = bytearray(image[off:off+512])
+            checksum = struct.unpack_from("<I", root, 4)[0]
+            root[4:8] = bytes(4)
+            if crc32(root) == checksum:
+                valid.append(bytes(root[:4]))
+        require(len(valid) == 1, "conflicting root formats")
+        headers = valid
+    parser = next((read for magic, read in ((b"VFS6", v6), (b"VFS5", v5), (b"VFS4", v4), (b"VFS3", v3), (b"VFS2", v2))
                    if magic in headers), v1)
+    require(parser is v6 or size <= 1 << 30, "legacy image too large")
+    if migrate:
+        require(parser is v5, "migration expects a healthy v5 volume")
     if upgrade:
         require(parser in (v2, v3, v4), "automatic upgrade expects a v2, v3 or v4 disk")
     best, failures = None, 0
@@ -244,10 +266,10 @@ def inspect(image, size, dest, upgrade):
     require(best is not None, "no valid generation")
     if parser is v1:
         print("V1 has no data checksums. Verify file contents separately.")
-    if upgrade:
+    if upgrade or migrate:
         require(not failures, "automatic upgrade stopped: inspect both banks and use --copy for recovery")
     if dest:
-        data, length = rebuild(best[1], size)
+        data, length = rebuild(best[1], sectors*512 if sectors else size, 6 if migrate or parser is v6 else 5)
         save_new(dest, data, length, best[1])
         print(f"copied generation {best[0]} to {dest}")
         return 0
@@ -258,10 +280,13 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("disk", type=Path)
     output = cli.add_mutually_exclusive_group()
-    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new v5 file")
+    output.add_argument("--copy", type=Path, help="copy the newest valid generation to a new file (v6 for v6 input, otherwise v5)")
+    output.add_argument("--to-v6", type=Path, help="copy a healthy v5 volume into a new v6 image")
     output.add_argument("--upgrade", type=Path, help="upgrade a healthy v2, v3 or v4 disk into a new v5 file")
+    cli.add_argument("--sectors", type=int, help="expand the new v6 image to this many sectors")
     args = cli.parse_args()
     try:
-        sys.exit(check(args.disk, args.copy or args.upgrade, args.upgrade is not None))
+        sys.exit(check(args.disk, args.copy or args.upgrade or args.to_v6,
+                       args.upgrade is not None, args.to_v6 is not None, args.sectors))
     except (OSError, ValueError) as error:
         sys.exit(f"fsck: {error}")

@@ -2,11 +2,11 @@
 
 An operating system kernel for RISC-V single-board computers, written in C and assembly.
 
-**0.6.8** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
+**0.6.9** · RV64 · one hardware thread (hart) · [BSD-2-Clause](LICENSE)
 
-Vantcore is a standalone kernel for low-power boards. Version 0.6.8 [reduces VantFS memory use and sector writes](#vantfs-on-small-boards). See the [serial console](#serial-console), [stress and recovery tests](#stress-and-recovery-tests), and [space comparison with ext4](#vantfs-and-ext4-space-usage).
+Vantcore is a standalone kernel for low-power boards. Version 0.6.9 adds [VantFS v6](#filesystem) for volumes up to 8 GiB and files up to 1 GiB. See the [serial console](#serial-console), [stress and recovery tests](#stress-and-recovery-tests), and [space comparison with ext4](#vantfs-and-ext4-space-usage).
 
-The kernel mounts up to four VantFS volumes on one MBR or GPT disk. Existing v5 images from 0.6.4 through 0.6.7 work without conversion.
+The kernel mounts up to four VantFS volumes on one MBR or GPT disk. Existing v5 images from 0.6.4 through 0.6.8 work without conversion. The default launcher still uses v5. [Migration to v6](#verification-and-migration) is optional.
 
 [Testing on hardware](#how-to-contribute) · [Performance and memory measurements](#repeated-read-performance) · [Roadmap](docs/roadmap.md) · [Version history](docs/history.md)
 
@@ -44,7 +44,7 @@ After `cd notes`, the prompt should show `vantcore:/notes>`. After the second re
 
 ## Platforms
 
-| Platform | Status in 0.6.8 | Checks performed |
+| Platform | Status in 0.6.9 | Checks performed |
 | --- | --- | --- |
 | QEMU `virt` · RV64 | Working | OpenSBI 1.7, one hart, ELF with 8 and 512 MiB, Image with 128 MiB. All three configurations passed page allocation, Sv39, task preemption, and access fault handling checks and reached the shell. With 8 MiB, four volumes on each of two temporary disks (MBR and GPT) retained their files after reboot. See [partition tests](#partitions-and-mount-points). |
 | MangoPi MQ-Pro · Allwinner D1 | Experimental build | The header and entry address were checked, and the Image matched the loadable ELF segments. A physical board boot is still unverified. There is no microSD driver yet. |
@@ -104,7 +104,7 @@ Both UART drivers carry the same ANSI sequences. The shell uses cyan for the ker
 
 ### Partitions and mount points
 
-At boot, the [partition scanner](fs/partition.c) checks one VirtIO disk with 512-byte logical sectors. It accepts a raw VantFS v5 image, up to four primary MBR partitions, or a protective MBR with GPT 1.0, 92-byte headers and 128 entries of 128 bytes each. It checks bounds and overlaps across all entries before mounting anything. GPT requires valid header CRCs, matching primary and backup arrays, and a valid array CRC. Extended and hybrid MBR layouts and automatic GPT repair are unsupported.
+At boot, the [partition scanner](fs/partition.c) checks one VirtIO disk with 512-byte logical sectors. It accepts a raw VantFS v5 or v6 image, up to four primary MBR partitions, or a protective MBR with GPT 1.0, 92-byte headers and 128 entries of 128 bytes each. It checks bounds and overlaps across all entries before mounting anything. GPT requires valid header CRCs, matching primary and backup arrays, and a valid array CRC. Extended and hybrid MBR layouts and automatic GPT repair are unsupported.
 
 The first eligible VantFS volume in table order mounts at `/`. Up to three more appear as `/pN`, where N is the original one-based partition number. The kernel checks the VantFS roots and volume size instead of relying on a partition type to identify the filesystem. It skips GPT entries with attribute bits 1, 60, 62, or 63 set. If an entry named `pN` already exists in the root directory, it stays visible and that partition is skipped. Check `mounts` before writing, especially if a partition was damaged or skipped. Mounts are fixed until reboot.
 
@@ -140,20 +140,21 @@ The copy should contain `first`, `df` should report 4,096 sectors, and `pwd` sho
 
 </details>
 
-The [partition tests](tests/partitions.py) ran in QEMU with one RV64 hart and 8 MiB of guest RAM. For both MBR and GPT, the tests mounted four volumes, checked independent caches, copied files in both directions, rebooted, verified each extracted volume, and confirmed that bytes outside the volumes were unchanged. They also checked GPT slot 128, a mount name collision, read-only recovery on one volume while another remained writable, and raw image recovery. Six malformed tables were rejected without writes.
+The [partition tests](tests/partitions.py) ran in QEMU with one RV64 hart and 8 MiB of guest RAM. For both MBR and GPT, the tests mounted three v5 volumes and one v6 volume, checked independent caches, copied files in both directions, rebooted, verified each extracted volume, and confirmed that bytes outside the volumes were unchanged. They also checked GPT slot 128, a mount name collision, read-only recovery on one volume while another remained writable, and raw image recovery. Six malformed tables were rejected without writes.
 
 ### Filesystem
 
 The [VFS](fs/vfs.c) resolves absolute and relative paths, including `.` and `..`, and tracks the read/write offset for each descriptor. Each task can have up to eight open files across all mounted volumes. Names are case-sensitive and may contain up to 255 printable ASCII characters excluding spaces and `/`. The `pwd` command displays paths up to 64 directories deep.
 
-[VantFS v5](fs/vantfs.c) stores up to 58,368 files, symbolic links, and directories in addition to the root. Volumes range from 4 KiB to 1 GiB. The kernel selects a storage layout based on file size and changes it as the file grows.
+[VantFS](fs/vantfs.c) stores up to 58,368 files, symbolic links, and directories in addition to the root. Volumes range from 4 KiB to 1 GiB on v5 and 8 GiB on v6. Both formats use 512-byte sectors. `df` identifies the mounted version. The kernel selects a storage layout based on file size and changes it as the file grows.
 
 | File size | Data layout |
 | --- | --- |
 | Up to 248 B | Inline in the inode alongside the length and permissions |
 | Up to 15.5 KiB | Separate sectors addressed by direct references |
 | Up to 992 KiB | One level of indexes |
-| Up to 62 MiB | Two levels of indexes, subject to available space on the volume |
+| Up to 62 MiB | Two levels of indexes. This is the v5 file limit |
+| Up to 1 GiB | Three levels of indexes on v6, subject to free space for data and metadata |
 
 On a test disk with 1,920 files of 6 bytes each, data and metadata occupied 7,740 sectors in v2 and 1,980 in v3 and v4. With short names, v5 needs 1,981 sectors. The two root sectors are counted separately. Since v4, names of 216–255 bytes occupy one extra sector. The [format specification](docs/vantfs.md) describes the field layout and write order.
 
@@ -235,19 +236,19 @@ We measure the kernel from the start of its code to the top of its stack. This s
 
 | Region, bytes | QEMU virt | MQ-Pro |
 | --- | ---: | ---: |
-| Code and Image header | 27,848 | 26,848 |
-| Constants and strings | 3,912 | 3,848 |
+| Code and Image header | 28,172 | 27,172 |
+| Constants and strings | 3,920 | 3,856 |
 | demo and cp code | 274 | 274 |
 | Global data | 4,000 | 3,932 |
 | Stack reservation | 16,384 | 16,384 |
-| Alignment padding | 4,830 | 5,898 |
+| Alignment padding | 4,498 | 5,566 |
 | **Total** | **57,248** | **57,184** |
 
 The Sv39 page tables and physical page bitmap sit outside this range. In QEMU with 128 or 512 MiB, the tables use 6 pages (24 KiB) and the VirtIO queue uses one page. On a 4 MiB volume with one file, VantFS allocates two pages for the sector bitmap and directory cache. Before the read cache fills, `In use` shows a total of 9 pages (36 KiB). With 512 MiB, reading a small file brings this to 10 pages (40 KiB). The read cache adds 0 to 16 KiB per volume.
 
 The partition scanner temporarily uses one 4 KiB scratch page. The first volume's state is in the static kernel reservation. Each additional mounted volume uses one 4 KiB state page plus its own maps and caches. With 8 MiB of guest RAM and four volumes of 512, 1,024, 256, and 128 sectors, `fetch` reported 10 pages (40 KiB) in use immediately after mounting and 22 pages (88 KiB) after writing and reading one small file per volume. Both MBR and GPT gave the same counts. These totals include page tables and the VirtIO queue.
 
-The sector bitmap uses one page for each 16 MiB disk region in use, up to 64 pages. The directory cache uses up to 228 pages. At 64 entries, the kernel tries to build a name index. If memory is insufficient, it keeps using linear search. On a 4 MiB volume with 1,920 files, VantFS uses 40 KiB of dynamic memory immediately after mounting. The `cp` command temporarily needs another 4 KiB for the stack and 4 KiB for the pending copy's metadata.
+The sector bitmap uses one page for each 16 MiB disk region in use, up to 64 pages on v5 or 512 pages (2 MiB) on v6. Accessing allocated sectors beyond the first GiB needs one extra 4 KiB pointer page. Empty regions do not allocate bitmap pages at mount. Large, populated volumes take longer to verify and can exhaust memory on small boards. The directory cache uses up to 228 pages. At 64 entries, the kernel tries to build a name index. If memory is insufficient, it keeps using linear search. On a 4 MiB volume with 1,920 files, VantFS uses 40 KiB of dynamic memory immediately after mounting. The `cp` command temporarily needs another 4 KiB for the stack and 4 KiB for the pending copy's metadata.
 
 The separate physical page bitmap takes 4 KiB with 128 MiB of RAM and 16 KiB with 512 MiB. During `demo`, the two stacks temporarily use another 8 KiB.
 
@@ -301,7 +302,24 @@ The cache holds all eight data sectors and the inode sector. Clearing it brings 
 
 For a partitioned disk, first extract the individual volume to a separate file. The tools below operate on raw volumes only.
 
-The [fsck utility](tools/fsck.py) checks both generations without writing to the source disk. The `--copy` option reads v1–v5 and builds a new VantFS v5 volume from the latest valid generation. It never overwrites existing files. Migration from v1–v3 assigns files and directories UID and GID 0, default permissions, and unknown timestamps. In VantFS v1, the checksum covers only the directory, so verify file contents after migration.
+The [fsck utility](tools/fsck.py) checks both generations without writing to the source disk. The `--copy` option extracts the latest valid generation to a new file. It preserves v6 and converts older formats to v5. It never overwrites existing files. Migration from v1–v3 assigns files and directories UID and GID 0, default permissions, and unknown timestamps. In VantFS v1, the checksum covers only the directory, so verify file contents after migration.
+
+<details>
+<summary>Create a v6 disk or migrate a healthy v5 volume</summary>
+
+Stop QEMU first. Choose one of the first two commands. Each creates a new 128 MiB image. Omit `--sectors` during migration to retain the original capacity. The source must have two readable generations. Only the newest is copied. Keep your original disk and use a 64-bit host with enough RAM for the checker to hold file contents and rebuild the image.
+
+```sh
+python3 tools/mkfs.py vantcore-v6.img --version 6 --sectors 262144
+python3 tools/fsck.py vantcore-v5.img --to-v6 vantcore-v6.img --sectors 262144
+
+python3 tools/fsck.py vantcore-v6.img
+make run DISK=vantcore-v6.img
+```
+
+In QEMU with 8 MiB RAM, the [migration test](tests/fs.py) copied a directory, file and symbolic link, appended through the link, rebooted and checked read-only fallback. The [native tests](tests/storage.py) model an 8 GiB disk using a populated prefix and a separate last sector. They check a file growing past 62 MiB and a synthetic 1 GiB file, including its last byte and refusal to append past the limit. These capacity tests do not establish physical board performance.
+
+</details>
 
 <details>
 <summary>Check an image or migrate data from earlier versions</summary>
@@ -347,16 +365,16 @@ make run
 
 The [integration test](tests/fs.py) uses temporary images and restarts QEMU between runs. It checks prompt updates after moving a parent directory, following a symbolic link, entering a long path, or failing to change directories. It also checks the UART output with colors enabled and disabled. It checks persistence, copying through system calls, handling of insufficient space, recovery from the previous directory, and booting without a disk. It requires Python 3.9 or later. On Windows with the Python Launcher installed, run `py -3 tests/fs.py` after building. The test also covers migration from VantFS v1–v3, recovery to a new file, permissions, symbolic links, timestamps, and retrying a copy after freeing space.
 
-The [driver test](tests/storage.c) builds with the host's standard GCC. See [stress and recovery tests](#stress-and-recovery-tests) for the fault counts and workload. The tests covered cache hits, eviction, stopping cache growth under memory pressure, and uncached reads. Separate checks covered all three storage layout transitions and cache release. On a disk with 906 files, the test deleted every other file, grew the first to 1 MiB, and checked the remaining files after remounting. The driver was also tested with 4,096 files. In QEMU with 8 MiB of RAM, the tests read the last sector of a 1 GiB volume, appended data, rebooted, and deleted the file.
+The [driver test](tests/storage.c) builds with the host's standard GCC. See [stress and recovery tests](#stress-and-recovery-tests) for the fault counts and workload. The tests covered cache hits, eviction, stopping cache growth under memory pressure, and uncached reads. Separate checks covered the three v5 storage layout transitions and cache release. On a disk with 906 files, the test deleted every other file, grew the first to 1 MiB, and checked the remaining files after remounting. The driver was also tested with 4,096 files. In QEMU with 8 MiB of RAM, the tests read the last sector of a 1 GiB volume, appended data, rebooted, and deleted the file.
 
 The kernel range starts at the address of the first LOAD segment and ends at the address of the last LOAD segment plus its MemSiz. Debug sections are never loaded into guest RAM.
 
 After the OpenSBI messages, expect the following output. The address varies by build.
 
 ```text
-Vantcore 0.6.8 | RV64 | QEMU virt
+Vantcore 0.6.9 | RV64 | QEMU virt
 hart 0 | BSS OK | DTB magic OK
-Breakpoint at 0x0000000080205afc
+Breakpoint at 0x0000000080205c40
 Breakpoint resumed
 Timer: 100 ticks
 Physical pages: OK

@@ -657,9 +657,92 @@ static void fragmentation(void)
     printf("fragmentation passed (%u files before unlink)\n",n);
 }
 
+enum { LARGE_SECTORS = 1 << 24, PREFIX_BYTES = 66 << 20 };
+static unsigned char *prefix, last[SECTOR];
+
+static unsigned char *sector_at(unsigned long b)
+{
+    if (b == LARGE_SECTORS-1) return last;
+    assert(b < PREFIX_BYTES/SECTOR);
+    return prefix+b*SECTOR;
+}
+
+static int large_read(unsigned long b, void *p)
+{
+    memcpy(p,sector_at(b),SECTOR);
+    return 1;
+}
+
+static int maximum_read(unsigned long b, void *p)
+{
+    if (b < 65536) return large_read(b,p);
+    assert(b < 65536+(1u << 21));
+    memset(p,0,SECTOR);
+    return 1;
+}
+
+static int large_write(unsigned long b, const void *p)
+{
+    memcpy(sector_at(b),p,SECTOR);
+    return 1;
+}
+
+static void large_volume(const char *path)
+{
+    struct block disk = {LARGE_SECTORS,large_read,large_write,flush};
+    FILE *f = fopen(path,"rb");
+    prefix = calloc(1,PREFIX_BYTES);
+    assert(prefix && f && fread(last,1,SECTOR,f) == SECTOR);
+    assert(fread(prefix,1,PREFIX_BYTES,f) > (62 << 20) && feof(f));
+    fclose(f);
+    fs = vantfs_mount(&disk);
+    assert(fs && fs->lookup(0,"edge") == 2);
+    verify(2,"end",3);
+    struct fs_info info;
+    fs->info(&info);
+    assert(info.version == 6 && info.sectors == LARGE_SECTORS && !info.degraded);
+    unsigned end = 62 << 20;
+    assert(file_size(1) == (int)end);
+    memset(model,'B',PAGE_SIZE);
+    assert(fs->write(1,end,model,PAGE_SIZE,0) == PAGE_SIZE);
+    fs = vantfs_mount(&disk);
+    assert(fs && file_size(1) == (int)(end+PAGE_SIZE));
+    assert(fs->read(1,end-1,result,PAGE_SIZE+1) == PAGE_SIZE+1);
+    assert(result[0] == 'A' && !memcmp(result+1,model,PAGE_SIZE));
+    verify(2,"end",3);
+    assert(!fs->remove(1) && !fs->remove(2));
+    fs = vantfs_mount(&disk);
+    assert(fs && !pages);
+    fs->info(&info);
+    assert(info.available == LARGE_SECTORS-2 && !info.nodes);
+    vantfs_unmount_all();
+    free(prefix);
+    puts("v6 last sector on 8 GiB, growth past 62 MiB and reclamation passed");
+}
+
+static void maximum_file(const char *path)
+{
+    struct block disk = {LARGE_SECTORS,maximum_read,large_write,flush};
+    FILE *f = fopen(path,"rb");
+    prefix = calloc(65536,SECTOR);
+    assert(prefix && f && fread(prefix,SECTOR,65536,f) > 0 && feof(f));
+    fclose(f);
+    fs = vantfs_mount(&disk);
+    unsigned limit = 1u << 30;
+    assert(fs && fs->lookup(0,"max") == 1 && file_size(1) == (int)limit);
+    result[0] = 1;
+    assert(fs->read(1,limit-1,result,2) == 1 && !result[0]);
+    step = 0;
+    assert(fs->write(1,limit,"x",1,0) == FULL && !step);
+    vantfs_unmount_all();
+    assert(!pages);
+    free(prefix);
+    puts("v6 1 GiB file, last byte and overflow rejection passed");
+}
+
 int main(int argc, char **argv)
 {
-    assert(argc == 2);
+    assert(argc == 4);
     FILE *f = fopen(argv[1],"rb");
     assert(f && fread(media,1,BYTES,f) == BYTES);
     fclose(f);
@@ -686,5 +769,7 @@ int main(int argc, char **argv)
     fragmentation();
     memset(media,0,1024);
     assert(!vantfs_mount(&dev) && !pages);
+    large_volume(argv[2]);
+    maximum_file(argv[3]);
     return 0;
 }
